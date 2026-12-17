@@ -14,6 +14,7 @@ class Company:
     cep: str = ""
     city: str = ""
     state: str = ""
+    registration: str = ""
 
 
 def company_key(name: str) -> str:

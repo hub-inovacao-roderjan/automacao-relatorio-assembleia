@@ -1,5 +1,6 @@
 import csv
 import hashlib
+import json
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,7 +24,7 @@ def spreadsheet_text(value):
     return value
 
 
-def write_csv(report: AttendanceReport, path: Path):
+def write_csv(report: AttendanceReport, path: Path, *, include_waiting_room: bool = True):
     meeting = report.meeting
     status_counts = Counter(row.raw.get("status") for row in report.rows)
     with path.open("w", encoding="utf-8-sig", newline="") as stream:
@@ -38,6 +39,8 @@ def write_csv(report: AttendanceReport, path: Path):
             "Código do condomínio", "Condomínio",
         ))
         for row in report.rows:
+            if not include_waiting_room and row.raw.get("status") == "in_waiting_room":
+                continue
             writer.writerow(map(spreadsheet_text, (
                 meeting.meeting_id, meeting.uuid, meeting.topic, meeting.host, local_timestamp(meeting.start_time),
                 local_timestamp(report.summary.get("end_time")),
@@ -50,6 +53,27 @@ def write_csv(report: AttendanceReport, path: Path):
                 row.raw.get("duration"), row.raw.get("status"), row.reason,
                 report.company_code, report.company_name,
             )))
+
+
+def write_zoom_api_csv(report: AttendanceReport, path: Path):
+    participants = [row.raw for row in report.rows]
+    fieldnames = list(dict.fromkeys(key for participant in participants for key in participant))
+    raw_json_field = "_zoom_raw_api_json"
+    while raw_json_field in fieldnames:
+        raw_json_field = f"_{raw_json_field}"
+
+    with path.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=[*fieldnames, raw_json_field], delimiter=";")
+        writer.writeheader()
+        for participant in participants:
+            row = {}
+            for field in fieldnames:
+                value = participant.get(field)
+                if isinstance(value, (dict, list, bool, int, float)):
+                    value = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+                row[field] = spreadsheet_text(value)
+            row[raw_json_field] = json.dumps(participant, ensure_ascii=False, separators=(",", ":"))
+            writer.writerow(row)
 
 
 def write_reports(report: AttendanceReport, output_dir: Path) -> ReportPaths:

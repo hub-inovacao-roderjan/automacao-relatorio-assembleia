@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "zoom-attendance"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["requests>=2.32,<3", "python-dotenv>=1,<2", "reportlab>=4,<6", "tzdata", "pyodbc>=5,<6", "Flask>=3,<4", "waitress>=3,<4"]
+dependencies = ["requests>=2.32,<3", "python-dotenv>=1,<2", "reportlab>=4,<6", "tzdata", "pyodbc>=5,<6", "Flask>=3.1,<4", "waitress>=3,<4"]
 
 [project.optional-dependencies]
 test = ["pytest>=8,<10", "pypdf>=5,<8"]

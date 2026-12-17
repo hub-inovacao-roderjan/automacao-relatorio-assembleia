@@ -9,7 +9,7 @@ from .owner_catalog import Owner, OwnerCatalog, normalize_name
 
 COMPANY_SELECT = """
     SELECT c.id, COALESCE(NULLIF(c.name, ''), NULLIF(c.header_name, ''), c.section_title) AS name,
-           a.street, a.number_complement, a.district, a.city, a.state, a.cep
+           a.street, a.number_complement, a.district, a.city, a.state, a.cep, c.registration
     FROM condominiums c JOIN addresses a ON a.condominium_id = c.id
 """
 
@@ -22,11 +22,11 @@ class AlmahCompany(Company):
 
 
 def to_company(row) -> AlmahCompany:
-    identifier, name, street, number, district, city, state, cep = row
+    identifier, name, street, number, district, city, state, cep, registration = row
     street_line = ", ".join(filter(None, (street, number)))
     address = " - ".join(filter(None, (street_line, district, "/".join(filter(None, (city, state))))))
     postal_code = f"{cep[:5]}-{cep[5:]}" if cep else ""
-    return AlmahCompany(f"almah:{identifier}", name, address=address, cep=postal_code, city=city, state=state)
+    return AlmahCompany(f"almah:{identifier}", name, address=address, cep=postal_code, city=city, state=state, registration=registration or "")
 
 
 class AlmahCatalogRepository:
@@ -63,6 +63,11 @@ class AlmahCatalogRepository:
             LIMIT ?
         """, (key, key, key, key, key, key, max(1, min(limit, 12))))
         return [to_company(row) for row in rows]
+
+    def by_registration(self, digits: str):
+        return [to_company(row) for row in self._query(COMPANY_SELECT + """
+            WHERE replace(replace(replace(replace(c.registration, '.', ''), '/', ''), '-', ''), ' ', '') = ?
+        """, (digits,))]
 
     def get_condominium(self, condominium_id: int) -> AlmahCompany | None:
         rows = self._query(COMPANY_SELECT + " WHERE c.id = ?", (condominium_id,))

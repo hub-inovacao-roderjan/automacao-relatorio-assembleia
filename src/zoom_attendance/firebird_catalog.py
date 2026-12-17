@@ -46,7 +46,7 @@ def company_from_row(row) -> Company:
     report_locality = " - ".join(filter(None, (district, "/".join(filter(None, (city, state))))))
     report_address = " - ".join(filter(None, (address, report_locality)))
     cep = postal_code if re.fullmatch(r"[0-9]{5}-[0-9]{3}", postal_code) else ""
-    return Company(code, name, tuple(filter(None, (registration, address, locality))), report_address, cep, city, state)
+    return Company(code, name, tuple(filter(None, (registration, address, locality))), report_address, cep, city, state, registration)
 
 
 class CatalogUnavailable(ValueError):
@@ -85,9 +85,10 @@ class FirebirdCatalogRepository:
         owners, emails = [], []
         units = {unit for unit, _, _ in rows if unit}
         for unit, name, email in rows:
-            if not unit or not name:
+            display_name = (name or "").lstrip("*").strip()
+            if not unit or not display_name or display_name.casefold() == "atualizando":
                 continue
-            owner = Owner(unit, name)
+            owner = Owner(unit, display_name)
             owners.append(owner)
             if email:
                 emails.append((email, owner))

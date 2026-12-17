@@ -10,10 +10,10 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
-from reportlab.platypus import BaseDocTemplate, Frame, Image, LongTable, PageTemplate, Paragraph, Spacer, Table, TableStyle
+from reportlab.platypus import BaseDocTemplate, Frame, Image, KeepTogether, LongTable, PageTemplate, Paragraph, Spacer, Table, TableStyle
 
 from .attendance import AttendanceReport, presence_entries
-from .meetings import LOCAL_ZONE
+from .meetings import LOCAL_ZONE, local_timestamp
 from .owner_catalog import normalize_name
 
 ASSETS = Path(__file__).with_name("assets")
@@ -134,11 +134,81 @@ def build_presence_table(entries: list[tuple[str, str]]):
     return table
 
 
+def session_duration(value):
+    if type(value) is not int or value < 0:
+        return ""
+    hours, remainder = divmod(value, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02}:{minutes:02}:{seconds:02}"
+
+
+def session_timestamp(value):
+    try:
+        return local_timestamp(value)
+    except (TypeError, ValueError, OverflowError):
+        return ""
+
+
+class SessionTable(LongTable):
+    def split(self, availWidth, availHeight):
+        parts = super().split(availWidth, availHeight)
+        if len(parts) != 2:
+            return parts
+        previous, remainder = parts
+        first_session = remainder._cellvalues[1]
+        if not first_session[0]:
+            # Retoma a identificação quando o grupo continua na página seguinte.
+            for row in reversed(previous._cellvalues[1:]):
+                if row[0]:
+                    remainder._cellvalues[1] = [row[0], row[1], *first_session[2:]]
+                    remainder._argH[1] = None
+                    break
+        return parts
+
+
+def build_session_table(groups):
+    rows = [[paragraph(label, bold=True) for label in ("PARTICIPANTE", "UNIDADE", "ENTRADA", "SAÍDA", "DURAÇÃO")]]
+    groups = sorted(groups, key=unit_sort_key)
+    style = [
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#d7d7d7")),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+        ("TOPPADDING", (0, 0), (-1, -1), 2),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+    ]
+    for name, unit, sessions in groups:
+        group_start = len(rows)
+        rows.append([paragraph(name, bold=True), paragraph(unit, bold=True), "", "", ""])
+        style.append(("LINEABOVE", (0, group_start), (-1, group_start), 0.4, colors.black))
+        if sessions:
+            style.append(("NOSPLIT", (0, group_start), (-1, group_start + 1)))
+        for session in sessions:
+            rows.append([
+                "", "", paragraph(session_timestamp(session.get("join_time"))),
+                paragraph(session_timestamp(session.get("leave_time"))),
+                paragraph(session_duration(session.get("duration"))),
+            ])
+    table = SessionTable(rows, colWidths=[166, 58, 111, 111, 64], repeatRows=1)
+    table.setStyle(TableStyle(style))
+    return table
+
+
+def build_signatures(signatures):
+    width = TABLE_WIDTH / len(signatures)
+    cells = [[paragraph("_" * 23, alignment=TA_CENTER)]
+             + ([paragraph(signature["name"], alignment=TA_CENTER)] if signature["name"] else [])
+             + [paragraph(signature["role"], bold=True, alignment=TA_CENTER)] for signature in signatures]
+    return KeepTogether([Spacer(1, 18), Table([cells], colWidths=[width] * len(cells))])
+
+
 def write_pdf(
     report: AttendanceReport,
     path: Path | BinaryIO,
     *,
     reviewed_entries: list[tuple[str, str]] | None = None,
+    reviewed_sessions: list | None = None,
+    signatures: list | None = None,
 ):
     for font_name, filename in ((REGULAR, "RobotoMono-Regular.ttf"), (BOLD, "RobotoMono-Bold.ttf")):
         if font_name not in pdfmetrics.getRegisteredFontNames():
@@ -150,8 +220,12 @@ def write_pdf(
     frame = Frame(LEFT_MARGIN, 24, TABLE_WIDTH, PAGE_SIZE[1] - 24 - 10,
                   leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
     document.addPageTemplates(PageTemplate(id="attendance", frames=[frame]))
+    table = build_presence_table(entries) if reviewed_sessions is None else build_session_table(reviewed_sessions)
+    blocks = [*build_header(report), table]
+    if signatures:
+        blocks.append(build_signatures(signatures))
     document.build(
-        [*build_header(report), build_presence_table(entries)],
+        blocks,
         canvasmaker=lambda *args, **kwargs: AttendanceCanvas(
             *args, issued_at=datetime.now(LOCAL_ZONE), **kwargs,
         ),

@@ -11,29 +11,8 @@
   const dialog = find("extraction");
   const extractionForm = find("extraction-form");
   const review = find("review");
-  const participantTabs = [...review.querySelectorAll("[data-participant-tab]")];
-  const participantPanels = [...review.querySelectorAll("[data-participant-panel]")];
-  const participantSearch = find("participant-search");
-  const selectedCount = find("selected-count");
-  const clearSelection = find("clear-selection");
-  const deleteSelected = find("delete-selected");
-  const selectAll = find("select-all");
-  const [catalogEntries, zoomEntries] = participantPanels.map(panel => panel.querySelector("[data-entries]"));
-  const participantOrder = new Intl.Collator("pt-BR", {sensitivity: "base", numeric: true});
-  const frame = find("pdf-frame");
-  const companyName = review.elements.header_name;
-  const companyOptions = find("company-options");
-  const addressStatus = find("address-status");
-  let companySearch;
-  let addressLookup;
-  let searchTimer;
-  let activeOption = -1;
-  let baseJobId;
-  let linkedCompany = null;
+  let linkedCompany;
   const catalogNames = {systemar: "Systemar", almah: "Almah"};
-  let companyChange;
-  let applyingSelection = false;
-  let manualRequired = false;
   const dateFormat = new Intl.DateTimeFormat("pt-BR", {
     timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short",
   });
@@ -45,20 +24,19 @@
   let jobId;
   let extracting = false;
   let exporting = false;
-  let previewUrl;
-  let participantEnterTarget;
-  let participantFieldId = 0;
-  let draggedParticipantRow;
-  let participantDropTarget;
-  const entrySuggestionTimers = new Map();
-  const entrySuggestionRequests = new Map();
-
-  async function request(url, {payload, signal} = {}) {
+  async function request(url, {payload, csvFile, signal} = {}) {
     const options = {cache: "no-store", signal};
     if (payload) {
       options.method = "POST";
       options.headers = {"Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest"};
       options.body = JSON.stringify(payload);
+    }
+    if (csvFile) {
+      options.method = "POST";
+      const formData = new FormData();
+      formData.append("file", csvFile, csvFile.name);
+      options.headers = {"X-Requested-With": "XMLHttpRequest"};
+      options.body = formData;
     }
     const response = await fetch(url, options);
     if (response.redirected) throw new Error("A sessão expirou. Entre novamente no Portal Hub.");
@@ -94,7 +72,7 @@
       const row = document.createElement("tr");
       row.className = "assembly-skeleton";
       row.setAttribute("aria-hidden", "true");
-      for (let column = 0; column < 4; column++) {
+      for (let column = 0; column < 6; column++) {
         row.insertCell().append(document.createElement("span"));
       }
       return row;
@@ -106,7 +84,8 @@
     const row = document.createElement("tr");
     row.className = "assembly-meeting";
     const values = [meeting.topic, dateFormat.format(new Date(meeting.start_time)),
-      meeting.meeting_id, meeting.host];
+      meeting.meeting_id, meeting.host, meeting.company_name || meeting.topic,
+      meeting.issued_by ? "Já emitido por " + meeting.issued_by + " em " + occurrenceDate(meeting.issued_at * 1000) : ""];
     values.forEach((value, index) => {
       const cell = row.insertCell();
       const text = document.createElement("span");
@@ -119,11 +98,19 @@
       }
       cell.append(text);
     });
+    const open = button("Abrir", () => selectMeeting(meeting, row));
+    open.classList.add("assembly-open-meeting");
+    open.setAttribute("aria-label", "Abrir reunião " + meeting.topic);
+    const emission = row.cells[5];
+    const actions = document.createElement("div");
+    actions.className = "assembly-emission";
+    actions.append(emission.firstChild, open);
+    emission.append(actions);
     row.tabIndex = 0;
     row.setAttribute("aria-description", "Pressione Enter para extrair a lista de presença.");
     row.addEventListener("dblclick", () => selectMeeting(meeting, row));
     row.addEventListener("keydown", event => {
-      if (event.key === "Enter" && !event.repeat) {
+      if (event.target === row && event.key === "Enter" && !event.repeat) {
         event.preventDefault();
         selectMeeting(meeting, row);
       }
@@ -217,462 +204,688 @@
   next.addEventListener("click", () => loadMeetings(page + 1));
   find("list-retry").addEventListener("click", () => loadMeetings());
 
-  function clearPdfPreview() {
-    frame.hidden = true;
-    frame.removeAttribute("src");
-    find("preview-message").hidden = false;
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    previewUrl = null;
+
+  const participantBody = find("participants");
+  const companyOptions = find("company-options");
+  const companyInput = review.elements.company_search;
+  const companyFeedback = find("company-feedback");
+  const originalConfirmation = find("confirm-original");
+  let companyResults = [];
+  let activeCompanyIndex = -1;
+  const warning = find("correlation-warning");
+  const status = find("review-status");
+  let model;
+  let groups = [];
+  let viewRequest;
+  let companyRequest;
+  let signatures = [];
+  let nextManualId = -1;
+  let optionId = 0;
+  let companyTimer;
+
+  function includesParticipant(group) {
+    return (group.manual && !group.sessions.length) || group.sessions.some(session => session.included);
   }
 
-  function selectMeeting(meeting, row) {
-    if (dialog.open || extracting) return;
-    selection = {meeting, row};
-    extractionForm.reset();
-    find("selected-topic").textContent = meeting.topic;
-    dialog.showModal();
-    extract();
-  }
-
-  function renderEntries(result) {
-    clearEntrySuggestions();
-    clearParticipantDrag();
-    catalogEntries.replaceChildren();
-    zoomEntries.replaceChildren();
-    const sorted = [...result.entries].sort((left, right) =>
-      participantOrder.compare(left.name, right.name) || participantOrder.compare(left.unit, right.unit));
-    for (const entry of sorted) {
-      if (entry.source !== "zoom") insertParticipantRow(catalogEntries, entry);
-      if (entry.source !== "catalog") insertParticipantRow(zoomEntries, entry);
+  function setControls() {
+    const blocked = !model || exporting || extracting;
+    for (const button of review.querySelectorAll("[data-export]")) {
+      button.disabled = blocked || (button.value !== "csv" && (model.company_status === "unmatched"
+        || !groups.some(includesParticipant)));
     }
-    selectParticipantTab(catalogEntries.rows.length || !zoomEntries.rows.length ? "catalog" : "zoom");
-    updateParticipantRows();
+    find("import-participants").disabled = blocked;
+    find("refresh-data").disabled = exporting || extracting;
+    originalConfirmation.disabled = exporting || extracting;
+    companyInput.disabled = exporting || extracting;
+    find("lookup-address").disabled = !linkedCompany || exporting || extracting;
+    find("export-hint").textContent = !model ? "" : model.company_status === "unmatched"
+      ? "Identifique o condomínio para liberar a emissão."
+      : "";
   }
 
-  function selectParticipantTab(source) {
-    for (const tab of participantTabs) {
-      const selected = tab.dataset.participantTab === source;
-      tab.setAttribute("aria-selected", String(selected));
-      tab.tabIndex = selected ? 0 : -1;
-    }
-    for (const panel of participantPanels) panel.hidden = panel.dataset.participantPanel !== source;
-    filterParticipantRows();
+  function updateReviewControls() {
+    const selected = groups.filter(includesParticipant).length;
+    find("selected-count").textContent = "Participantes selecionados: " + selected;
+    setControls();
   }
 
-  function normalizeParticipantText(value) {
-    return value.trim().replace(/\s+/g, " ").normalize("NFD")
-      .replace(/\p{M}/gu, "").toLocaleLowerCase("pt-BR");
+  function occurrenceDate(value) {
+    if (!value) return "—";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "—" : dateFormat.format(date);
   }
 
-  function filterParticipantRows() {
-    const query = normalizeParticipantText(participantSearch.value);
-    let totalMatches = 0;
-    for (const [index, panel] of participantPanels.entries()) {
-      const rows = panel.querySelector("[data-entries]").rows;
-      let matches = 0;
-      for (const row of rows) {
-        row.hidden = Boolean(query) && ![...row.querySelectorAll('input[name="name"], input[name="unit"]')].some(input =>
-          normalizeParticipantText(input.value).includes(query));
-        if (!row.hidden) matches += 1;
-      }
-      participantTabs[index].querySelector("[data-entry-count]").textContent = `(${matches})`;
-      panel.querySelector("[data-empty-filter]").hidden = !rows.length || matches > 0;
-      totalMatches += matches;
-    }
-    const status = find("review-status");
-    if (query) {
-      status.textContent = `Resultados da busca: ${totalMatches}.`;
-    } else {
-      status.textContent = totalMatches
-        ? `${totalMatches} linha(s) para revisão.`
-        : "Nenhuma linha para o PDF. Adicione uma linha para continuar.";
-    }
-    updateParticipantSelection();
+  function participantDate(value) {
+    return occurrenceDate(value).replace(/,\s*/, " ");
   }
 
-  function getActiveParticipantPanel() {
-    return participantPanels.find(panel => !panel.hidden);
-  }
-
-  function getActiveParticipantCheckboxes() {
-    return [...getActiveParticipantPanel().querySelectorAll("[data-select-participant]")];
-  }
-
-  function getVisibleParticipantCheckboxes(checkboxes) {
-    return checkboxes.filter(checkbox => !checkbox.closest("tr").hidden);
-  }
-
-  function updateParticipantSelection() {
-    const checkboxes = getActiveParticipantCheckboxes();
-    const visible = getVisibleParticipantCheckboxes(checkboxes);
-    const count = checkboxes.filter(checkbox => checkbox.checked).length;
-    const visibleCount = visible.filter(checkbox => checkbox.checked).length;
-    const allVisibleSelected = visibleCount > 0 && visibleCount === visible.length;
-    const headerCheckbox = getActiveParticipantPanel().querySelector("[data-select-visible]");
-    headerCheckbox.checked = allVisibleSelected;
-    headerCheckbox.indeterminate = visibleCount > 0 && !allVisibleSelected;
-    headerCheckbox.disabled = visible.length === 0;
-    selectedCount.textContent = `Selecionados (${count})`;
-    clearSelection.disabled = count === 0;
-    deleteSelected.disabled = count === 0;
-    selectAll.disabled = visible.length === 0;
-    selectAll.textContent = allVisibleSelected ? "Desmarcar tudo" : "Selecionar tudo";
-  }
-
-  participantSearch.addEventListener("input", filterParticipantRows);
-  review.addEventListener("change", event => {
-    if (event.target.matches("[data-select-visible]")) {
-      setVisibleParticipantSelection(event.target.checked);
-    } else if (event.target.matches("[data-select-participant]")) {
-      updateParticipantSelection();
-    }
+  const sessionDayFormat = new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric",
   });
-  clearSelection.addEventListener("click", () => {
-    for (const checkbox of getActiveParticipantCheckboxes()) checkbox.checked = false;
-    updateParticipantSelection();
-    (selectAll.disabled ? participantSearch : selectAll).focus();
-  });
-  deleteSelected.addEventListener("click", () => {
-    const selected = getActiveParticipantCheckboxes().filter(checkbox => checkbox.checked);
-    if (!selected.length) return;
-    const panel = selected[0].closest("[data-participant-panel]");
-    for (const checkbox of selected) removeParticipantRow(checkbox.closest("tr"));
-    updateParticipantRows();
-    const addFirst = panel.querySelector("[data-add-first-entry]");
-    (addFirst.hidden ? participantSearch : addFirst).focus();
-    find("review-status").textContent = selected.length === 1
-      ? "1 linha excluída da revisão."
-      : `${selected.length} linhas excluídas da revisão.`;
-  });
-  function setVisibleParticipantSelection(checked) {
-    for (const checkbox of getVisibleParticipantCheckboxes(getActiveParticipantCheckboxes())) {
-      checkbox.checked = checked;
-    }
-    updateParticipantSelection();
-  }
-
-  selectAll.addEventListener("click", () => {
-    const headerCheckbox = getActiveParticipantPanel().querySelector("[data-select-visible]");
-    setVisibleParticipantSelection(!headerCheckbox.checked);
+  const sessionTimeFormat = new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   });
 
-  for (const [index, tab] of participantTabs.entries()) {
-    tab.addEventListener("click", () => selectParticipantTab(tab.dataset.participantTab));
-    tab.addEventListener("keydown", event => {
-      const target = {
-        ArrowLeft: participantTabs.at(index - 1),
-        ArrowRight: participantTabs[(index + 1) % participantTabs.length],
-        Home: participantTabs[0],
-        End: participantTabs.at(-1),
-      }[event.key];
-      if (!target) return;
-      event.preventDefault();
-      target.click();
-      target.focus();
-    });
+  function commonSessionDay(sessions) {
+    const endpoints = sessions.flatMap(session => [session.start, session.end]);
+    if (endpoints.some(value => !value || !Number.isFinite(Date.parse(value)))) return "";
+    const days = new Set(endpoints.map(value => sessionDayFormat.format(new Date(value))));
+    return days.size === 1 ? days.values().next().value : "";
   }
 
-  function insertParticipantRow(entries, entry, index = -1) {
-    const row = entries.insertRow(index);
-    const fieldId = ++participantFieldId;
-    const selectCell = row.insertCell();
-    selectCell.className = "assembly-participant-select";
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.dataset.selectParticipant = "";
-    const checkboxLabel = document.createElement("label");
-    checkboxLabel.className = "assembly-checkbox";
-    const checkboxMark = document.createElement("span");
-    checkboxMark.setAttribute("aria-hidden", "true");
-    checkboxLabel.append(checkbox, checkboxMark);
-    selectCell.append(checkboxLabel);
+  const manualSessionDialog = find("manual-session");
+  const manualSessionForm = manualSessionDialog.querySelector("form");
+  const sourceSelect = manualSessionForm.elements.source;
+  const linkSessionButton = find("link-session");
+  const removeIconPath = "M3 6h18 M8 6V4h8v2 M5 6l1 14h12l1-14 M10 10v6 M14 10v6";
+  const sessionOffsetFormat = new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo", timeZoneName: "longOffset",
+  });
+  let manualSessionGroup;
+  let returnToSessionToggle;
+  let nextManualSessionId = 0;
 
-    for (const [name, label, maxLength] of [["name", "Nome", 150], ["unit", "Unidade", 24]]) {
-      const input = document.createElement("input");
-      const suggestions = document.createElement("datalist");
-      suggestions.id = `assembly-${name}-suggestions-${fieldId}`;
-      input.name = name;
-      input.value = entry[name];
-      input.required = name === "name";
-      input.maxLength = maxLength;
-      input.autocomplete = "off";
-      input.setAttribute("list", suggestions.id);
-      input.setAttribute("aria-label", label + " do participante");
-      input.addEventListener("input", () => searchEntrySuggestions(input, name));
-      row.insertCell().append(input, suggestions);
-    }
-    const nameInput = row.querySelector('[name="name"]');
-    const labelCheckbox = () => {
-      const name = nameInput.value.trim();
-      checkbox.setAttribute("aria-label", name ? `Selecionar ${name}` : "Selecionar linha");
-    };
-    nameInput.addEventListener("input", labelCheckbox);
-    labelCheckbox();
-
-    const reorderCell = row.insertCell();
-    reorderCell.className = "assembly-participant-reorder";
-    const moveButton = createParticipantAction("move", "", "Mover linha com o mouse ou com as setas para cima e para baixo");
-    moveButton.draggable = true;
-    reorderCell.append(moveButton);
-
-    const actions = row.insertCell();
-    actions.className = "assembly-participant-actions";
-    const controls = document.createElement("div");
-    controls.append(
-      createParticipantAction("add", "+", "Adicionar linha abaixo"),
-      createParticipantAction("remove", "×", "Remover linha"),
-    );
-    actions.append(controls);
-    return row;
+  function participantDetails(group) {
+    return {name: group.name, unit: group.unit, manual: group.manual, comparison: group.comparison,
+      appliedCatalog: group.appliedCatalog, verified: group.verified};
   }
 
-  function createParticipantAction(action, symbol, label) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "mini-button light";
-    button.dataset.rowAction = action;
-    button.textContent = symbol;
-    button.title = label;
-    button.setAttribute("aria-label", label);
-    return button;
+  function sessionInputTimestamp(value) {
+    const offset = sessionOffsetFormat.formatToParts(new Date(value + "Z"))
+      .find(part => part.type === "timeZoneName").value;
+    return value + (offset === "GMT" ? "Z" : offset.slice(3));
   }
 
-  function updateParticipantRows() {
-    filterParticipantRows();
-    for (const panel of participantPanels) {
-      const count = panel.querySelector("[data-entries]").rows.length;
-      panel.querySelector("[data-add-first-entry]").hidden = count > 0;
-      panel.querySelector("[data-empty-entries]").hidden = count > 0;
-    }
-    const count = catalogEntries.rows.length + zoomEntries.rows.length;
-    review.querySelectorAll('[value="pdf"], [value="previewPdf"]').forEach(button => {
-      button.disabled = count === 0;
-    });
-    clearPdfPreview();
+  function focusSessionAction(group) {
+    const action = participantBody.querySelector(`#assembly-sessions-${group.id} [data-add-session]`);
+    (action || find("participant-search")).focus();
   }
 
-  function addParticipantRow(entries, index = -1) {
-    participantSearch.value = "";
-    const row = insertParticipantRow(entries, {name: "", unit: "", source: "manual"}, index);
-    updateParticipantRows();
-    row.querySelector('[name="name"]').focus();
+  function openManualSession(group) {
+    manualSessionGroup = group;
+    returnToSessionToggle = false;
+    manualSessionForm.reset();
+    find("session-participant").textContent = group.name || "Participante manual";
+    find("session-error").textContent = "";
+    manualSessionForm.elements.end.removeAttribute("aria-invalid");
+    const sources = groups.filter(source => source !== group && source.sessions.length);
+    sourceSelect.replaceChildren(new Option("Selecione um participante", ""),
+      ...sources.map(source => {
+        const originalName = source.sessions.findLast(session => !session.manual)?.name;
+        const summary = source.sessions.length === 1 ? "1 sessão" : source.sessions.length + " sessões";
+        return new Option([source.name || "Sem nome", source.unit, originalName, summary,
+          participantDate(source.sessions[0].start)].filter(Boolean).join(" · "), String(source.id));
+      }));
+    sourceSelect.disabled = !sources.length;
+    linkSessionButton.disabled = true;
+    find("session-source-hint").textContent = sources.length
+      ? "As sessões serão movidas e a linha de origem sairá da tabela."
+      : "Nenhum outro participante com sessões disponível.";
+    manualSessionDialog.showModal();
+    manualSessionForm.elements.start.focus();
   }
 
-  for (const panel of participantPanels) {
-    const entries = panel.querySelector("[data-entries]");
-    panel.querySelector("[data-add-first-entry]").addEventListener("click", () => addParticipantRow(entries));
-  }
-  review.addEventListener("click", event => {
-    const button = event.target.closest("button[data-row-action]");
-    if (!button || button.dataset.rowAction === "move") return;
-    const row = button.closest("tr");
-    const entries = row.parentElement;
-    if (button.dataset.rowAction === "add") {
-      addParticipantRow(entries, row.sectionRowIndex + 1);
+  find("cancel-session").addEventListener("click", () => manualSessionDialog.close());
+  manualSessionDialog.addEventListener("close", () => {
+    const toggle = participantBody.querySelector(`[aria-controls="assembly-sessions-${manualSessionGroup.id}"]`);
+    if (returnToSessionToggle && toggle) toggle.focus();
+    else focusSessionAction(manualSessionGroup);
+  });
+  sourceSelect.addEventListener("change", () => { linkSessionButton.disabled = !sourceSelect.value; });
+  linkSessionButton.addEventListener("click", () => {
+    const target = manualSessionGroup;
+    const source = groups.find(group => String(group.id) === sourceSelect.value);
+    if (!source || source === target || !source.sessions.length) return;
+    const sessions = [...target.sessions, ...source.sessions];
+    if (sessions.filter(session => session.manual).length > 100) {
+      find("session-error").textContent = "O vínculo ultrapassa o limite de 100 sessões manuais.";
       return;
     }
-    const adjacentRow = visibleSibling(row, true) || visibleSibling(row, false);
-    removeParticipantRow(row);
-    updateParticipantRows();
-    const addFirst = entries.closest("[data-participant-panel]").querySelector("[data-add-first-entry]");
-    (adjacentRow?.querySelector('[name="name"]') || (addFirst.hidden ? participantSearch : addFirst)).focus();
+    const selected = sessions.filter(session => session.included && session.interval);
+    if (selected.some(session => session.manual && selected.some(other => other !== session
+        && other.interval[0] === session.interval[0] && other.interval[1] === session.interval[1]))) {
+      find("session-error").textContent = "Há sessões selecionadas com a mesma entrada e saída. Desmarque uma antes de vincular.";
+      return;
+    }
+    const sourceDetails = participantDetails(source);
+    for (const session of source.sessions) session.detachedDetails ??= sourceDetails;
+    target.sessions = sessions.sort((left, right) => (Date.parse(left.start) || 0) - (Date.parse(right.start) || 0));
+    groups = groups.filter(group => group !== source);
+    find("participant-search").value = "";
+    returnToSessionToggle = true;
+    manualSessionDialog.close();
+    updateReviewControls();
+    renderParticipants("Sessões vinculadas ao participante.");
+  });
+  manualSessionForm.addEventListener("submit", event => {
+    event.preventDefault();
+    const start = sessionInputTimestamp(manualSessionForm.elements.start.value);
+    const end = sessionInputTimestamp(manualSessionForm.elements.end.value);
+    const interval = [Date.parse(start), Date.parse(end)];
+    const duration = Math.floor((interval[1] - interval[0]) / 1000);
+    const error = find("session-error");
+    if (!(duration > 0)) {
+      error.textContent = "Informe uma saída posterior à entrada.";
+      manualSessionForm.elements.end.setAttribute("aria-invalid", "true");
+      manualSessionForm.elements.end.focus();
+      return;
+    }
+    const sessions = manualSessionGroup.sessions;
+    if (sessions.some(session => session.interval?.every((value, index) => value === interval[index]))) {
+      error.textContent = "Já existe uma sessão com essa entrada e saída.";
+      return;
+    }
+    if (sessions.filter(session => session.manual).length >= 100) {
+      error.textContent = "O participante já tem 100 sessões manuais.";
+      return;
+    }
+    sessions.push({id: `manual-${nextManualSessionId++}`, manual: true, status: "manual",
+      name: manualSessionForm.elements.session_name.value.trim(), start, end, interval, duration, included: true});
+    sessions.sort((left, right) => (Date.parse(left.start) || 0) - (Date.parse(right.start) || 0));
+    manualSessionDialog.close();
+    updateReviewControls();
+    renderParticipants("Sessão manual adicionada.");
+    focusSessionAction(manualSessionGroup);
   });
 
-  function removeParticipantRow(row) {
-    for (const input of row.querySelectorAll("input[list]")) {
-      clearTimeout(entrySuggestionTimers.get(input));
-      entrySuggestionTimers.delete(input);
-      entrySuggestionRequests.get(input)?.abort();
-      entrySuggestionRequests.delete(input);
-    }
-    row.remove();
+  function rowIcon(pathData) {
+    const namespace = "http://www.w3.org/2000/svg";
+    const icon = document.createElementNS(namespace, "svg");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    icon.setAttribute("aria-hidden", "true");
+    icon.setAttribute("fill", "none");
+    icon.setAttribute("stroke", "currentColor");
+    icon.setAttribute("stroke-width", "2");
+    icon.setAttribute("stroke-linecap", "round");
+    icon.setAttribute("stroke-linejoin", "round");
+    const path = document.createElementNS(namespace, "path");
+    path.setAttribute("d", pathData);
+    icon.append(path);
+    return icon;
   }
 
-  function visibleSibling(row, down) {
-    const direction = down ? "nextElementSibling" : "previousElementSibling";
-    let target = row[direction];
-    while (target?.hidden) target = target[direction];
-    return target;
+  function styledCheckbox(checkbox) {
+    const label = document.createElement("label");
+    const indicator = document.createElement("span");
+    label.className = "assembly-checkbox";
+    indicator.setAttribute("aria-hidden", "true");
+    label.append(checkbox, indicator);
+    return label;
   }
 
-  function clearParticipantDropTarget() {
-    participantDropTarget?.classList.remove("assembly-drop-before", "assembly-drop-after");
-    participantDropTarget = null;
+  function durationText(seconds) {
+    if (typeof seconds === "string" && /^[0-9]+$/.test(seconds)) seconds = Number(seconds);
+    if (!Number.isInteger(seconds) || seconds < 0) return "—";
+    return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+      .map(value => String(value).padStart(2, "0")).join(":");
   }
 
-  function clearParticipantDrag() {
-    clearParticipantDropTarget();
-    draggedParticipantRow?.classList.remove("assembly-row-dragging");
-    draggedParticipantRow = null;
+  function button(label, handler) {
+    const control = document.createElement("button");
+    control.type = "button";
+    control.className = "mini-button light";
+    control.textContent = label;
+    control.addEventListener("click", handler);
+    return control;
   }
 
-  function moveParticipantRow(row, target, after) {
-    if (after) target.after(row);
-    else target.before(row);
-    row.querySelector('[data-row-action="move"]').focus();
-    clearPdfPreview();
-    find("review-status").textContent = `Linha movida para a posição ${row.sectionRowIndex + 1}.`;
+  function field(value, label, limit, change) {
+    const input = document.createElement("input");
+    input.value = value;
+    input.maxLength = limit;
+    input.setAttribute("aria-label", label);
+    input.addEventListener("input", () => { change(input.value); updateReviewControls(); });
+    return input;
   }
 
-  for (const entries of [catalogEntries, zoomEntries]) {
-    entries.addEventListener("dragstart", event => {
-      const handle = event.target.closest('[data-row-action="move"]');
-      if (!handle || exporting) return;
-      draggedParticipantRow = handle.closest("tr");
-      draggedParticipantRow.classList.add("assembly-row-dragging");
-      event.dataTransfer.effectAllowed = "move";
-      event.dataTransfer.setData("text/plain", "participant-row");
-    });
-    entries.addEventListener("dragover", event => {
-      const target = event.target.closest("tr");
-      clearParticipantDropTarget();
-      if (draggedParticipantRow?.parentElement !== entries || !target || target === draggedParticipantRow) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = "move";
-      const bounds = target.getBoundingClientRect();
-      const after = event.clientY >= bounds.top + bounds.height / 2;
-      target.classList.add(after ? "assembly-drop-after" : "assembly-drop-before");
-      participantDropTarget = target;
-    });
-    entries.addEventListener("dragleave", event => {
-      if (!entries.contains(event.relatedTarget)) clearParticipantDropTarget();
-    });
-    entries.addEventListener("drop", event => {
-      if (draggedParticipantRow?.parentElement !== entries) return;
-      const target = event.target.closest("tr");
-      if (!target || target !== participantDropTarget) return;
-      event.preventDefault();
-      const after = target.classList.contains("assembly-drop-after");
-      moveParticipantRow(draggedParticipantRow, target, after);
-      clearParticipantDrag();
-    });
-    entries.addEventListener("dragend", clearParticipantDrag);
-    entries.addEventListener("keydown", event => {
-      const handle = event.target.closest('[data-row-action="move"]');
-      if (!handle || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
-      event.preventDefault();
-      const row = handle.closest("tr");
-      const down = event.key === "ArrowDown";
-      const target = visibleSibling(row, down);
-      if (target) moveParticipantRow(row, target, down);
-    });
-  }
-
-  review.addEventListener("invalid", event => {
-    const panel = event.target.closest("[data-participant-panel]");
-    if (panel && review.querySelector("input:invalid") === event.target) {
-      if (event.target.closest("tr").hidden) participantSearch.value = "";
-      selectParticipantTab(panel.dataset.participantPanel);
-    }
-  }, true);
-
-  function collectParticipantRows() {
-    const readRows = entries => Array.from(entries.rows, row => ({
-      name: row.querySelector('[name="name"]').value,
-      unit: row.querySelector('[name="unit"]').value,
-    }));
-    const pairKey = ({name, unit}) => name.trim() && unit.trim()
-      ? JSON.stringify([normalizeParticipantText(name), normalizeParticipantText(unit)]) : "";
-    const catalog = readRows(catalogEntries);
-    const matches = new Map();
-    for (const entry of catalog) {
-      const key = pairKey(entry);
-      if (key) matches.set(key, (matches.get(key) || 0) + 1);
-    }
-    const zoomOnly = readRows(zoomEntries).filter(entry => {
-      const key = pairKey(entry);
-      const count = matches.get(key);
-      if (!count) return true;
-      matches.set(key, count - 1);
-      return false;
-    });
-    return [...catalog, ...zoomOnly];
-  }
-
-  function clearEntrySuggestions() {
-    for (const timer of entrySuggestionTimers.values()) clearTimeout(timer);
-    for (const controller of entrySuggestionRequests.values()) controller.abort();
-    entrySuggestionTimers.clear();
-    entrySuggestionRequests.clear();
-  }
-
-  function searchEntrySuggestions(input, field) {
-    clearTimeout(entrySuggestionTimers.get(input));
-    entrySuggestionRequests.get(input)?.abort();
-    const options = input.list;
-    options?.replaceChildren();
-    const query = input.value.trim();
-    const requestedJobId = jobId;
-    if (!options || query.length < 2 || !requestedJobId || exporting) return;
-
-    const controller = new AbortController();
-    entrySuggestionRequests.set(input, controller);
-    const timer = setTimeout(async () => {
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
-      const url = new URL(root.dataset.preview + "/" + encodeURIComponent(requestedJobId) + "/suggestions", location.href);
-      url.searchParams.set("field", field);
+  function attachSuggestions(input, fieldName) {
+    const options = document.createElement("datalist");
+    options.id = "assembly-review-option-" + (++optionId);
+    input.setAttribute("list", options.id);
+    let timer;
+    let controller;
+    input.addEventListener("input", () => {
+      clearTimeout(timer);
+      controller?.abort();
+      options.replaceChildren();
+      const query = input.value.trim();
+      if (query.length < 2) return;
+      controller = new AbortController();
+      const signal = AbortSignal.any([controller.signal, viewRequest.signal]);
+      const url = new URL(root.dataset.preview + "/" + jobId + "/suggestions", location.href);
+      url.searchParams.set("field", fieldName);
       url.searchParams.set("q", query);
-      try {
-        const {suggestions} = await (await request(url, {signal})).json();
-        if (signal.aborted || !input.isConnected || jobId !== requestedJobId || input.value.trim() !== query) return;
-        options.replaceChildren(...suggestions.map(value => {
-          const option = document.createElement("option");
-          option.value = value;
-          return option;
-        }));
-      } catch {
-        // SugestÃµes sÃ£o auxiliares; a ediÃ§Ã£o manual continua disponÃ­vel quando o cadastro falha.
-      } finally {
-        if (entrySuggestionRequests.get(input) === controller) entrySuggestionRequests.delete(input);
+      timer = setTimeout(async () => {
+        if (!input.isConnected || signal.aborted) return;
+        try {
+          const {suggestions} = await (await request(url, {signal})).json();
+          if (input.isConnected && !signal.aborted) {
+            options.replaceChildren(...suggestions.map(value => new Option(value)));
+          }
+        } catch {
+          // A edição manual continua disponível quando o cadastro não responde.
+        }
+      }, 250);
+    });
+    return options;
+  }
+
+  function totalSessionSeconds(sessions) {
+    const intervals = sessions.map(session => session.interval).filter(Boolean)
+      .sort((left, right) => left[0] - right[0]);
+    if (!intervals.length) return null;
+    let total = 0;
+    let end = -Infinity;
+    for (const [start, stop] of intervals) {
+      total += Math.max(0, stop - Math.max(start, end));
+      end = Math.max(end, stop);
+    }
+    return Math.floor(total / 1000);
+  }
+
+  const comparisonLabels = {
+    empty: "Informe um nome", exact: "Correspondência exata", multiple: "Mais de um cadastro",
+    suggested: "Possível correspondência", none: "Sem correspondência",
+    not_selected: "Selecione um condomínio", unavailable: "Cadastro indisponível",
+    loading: "Comparando…", failed: "Falha ao comparar. Edite para tentar novamente.",
+  };
+
+  function attachComparison(cell, group, name, unit) {
+    const select = document.createElement("select");
+    const label = "Cadastro para " + (group.sessions.findLast(session => !session.manual)?.name || group.name || "participante manual");
+    cell.className = "assembly-align-start";
+    const control = document.createElement("div");
+    control.className = "assembly-catalog-control";
+    control.append(select, rowIcon("m6 9 6 6 6-6"));
+    cell.append(control);
+    const optionLabel = candidate => candidate.unit ? candidate.name + " · Unidade " + candidate.unit : candidate.name;
+    let comparison;
+    let timer;
+    let controller;
+
+    function render(result) {
+      comparison = result;
+      const applied = group.appliedCatalog;
+      const status = comparisonLabels[result.status];
+      const placeholder = new Option(result.candidates.length ? "Selecionar cadastro" : status, "");
+      placeholder.disabled = true;
+      select.replaceChildren(placeholder, ...result.candidates.map(
+        (candidate, index) => new Option(optionLabel(candidate), String(index)),
+      ));
+      const appliedIndex = applied ? result.candidates.findIndex(
+        candidate => candidate.name === applied.name && candidate.unit === applied.unit,
+      ) : -1;
+      select.value = appliedIndex < 0 ? "" : String(appliedIndex);
+      const description = applied ? "Cadastro aplicado ao PDF. " + optionLabel(applied) : status;
+      select.title = description;
+      select.setAttribute("aria-label", label + ". " + description);
+      select.disabled = !result.candidates.length;
+    }
+
+    function scheduleComparison() {
+      clearTimeout(timer);
+      controller?.abort();
+      group.appliedCatalog = null;
+      group.comparisonPending = true;
+      render({status: "loading", candidates: []});
+      const requestController = new AbortController();
+      controller = requestController;
+      const signal = AbortSignal.any([requestController.signal, viewRequest.signal]);
+      const url = new URL(root.dataset.preview + "/" + jobId + "/comparison", location.href);
+      url.search = new URLSearchParams({name: name.value, unit: unit.value});
+      timer = setTimeout(async () => {
+        if (!cell.isConnected || signal.aborted) return;
+        try {
+          const {comparison: result} = await (await request(url, {signal})).json();
+          if (cell.isConnected && !signal.aborted) {
+            group.comparison = result;
+            group.comparisonPending = false;
+            render(result);
+          }
+        } catch {
+          if (cell.isConnected && !signal.aborted) render({status: "failed", candidates: []});
+        }
+      }, 250);
+    }
+
+    select.addEventListener("change", () => {
+      if (select.value === "") return;
+      const candidate = comparison.candidates[Number(select.value)];
+      group.name = name.value = candidate.name;
+      group.unit = unit.value = candidate.unit;
+      group.appliedCatalog = candidate;
+      render(comparison);
+      updateReviewControls();
+    });
+    name.addEventListener("input", scheduleComparison);
+    unit.addEventListener("input", scheduleComparison);
+    render(group.comparison || {status: model.comparison_catalog_state || "empty", candidates: []});
+    if (group.comparisonPending) scheduleComparison();
+  }
+
+  let participantRows = [];
+
+  function renderParticipants(announcement = "") {
+    const rows = document.createDocumentFragment();
+    const groupsById = new Map(groups.map(group => [group.id, group]));
+    const previousGroupsByName = new Map();
+    participantRows = [];
+    for (const group of groups) {
+      const originalSessions = group.sessions.filter(session => !session.manual);
+      const originalName = originalSessions.at(-1)?.name;
+      const zoomNameKey = originalName?.trim().toLocaleLowerCase("pt-BR");
+      let previousGroups;
+      let previousGroupCount = 0;
+      if (zoomNameKey) {
+        if (!previousGroupsByName.has(zoomNameKey)) previousGroupsByName.set(zoomNameKey, []);
+        previousGroups = previousGroupsByName.get(zoomNameKey);
+        previousGroupCount = previousGroups.length;
+        previousGroups.push(group);
       }
-    }, 220);
-    entrySuggestionTimers.set(input, timer);
+      const row = document.createElement("tr");
+      rows.append(row);
+      row.className = "assembly-participant-row";
+      const selectionCell = row.insertCell();
+      const name = field(group.name, "Nome para o PDF", 150, value => { group.name = value; });
+      const unit = field(group.unit, "Unidade", 24, value => { group.unit = value; });
+      const remove = button("", () => {
+        groups = groups.filter(other => other !== group);
+        updateReviewControls();
+        renderParticipants();
+        find("add-participant").focus();
+      });
+      remove.classList.add("assembly-row-control");
+      remove.dataset.rowAction = "remove";
+      remove.setAttribute("aria-label", "Remover participante");
+      remove.title = "Remover participante";
+      remove.append(rowIcon(removeIconPath));
+      const nameCell = row.insertCell();
+      nameCell.className = "assembly-align-start";
+      nameCell.append(name, attachSuggestions(name, "name"));
+      row.insertCell().append(unit, attachSuggestions(unit, "unit"));
+      const detail = row.insertCell();
+      detail.className = "assembly-align-start";
+      attachComparison(row.insertCell(), group, name, unit);
+      const sessionCell = row.insertCell();
+      const start = row.insertCell();
+      const end = row.insertCell();
+      const duration = row.insertCell();
+      for (const cell of [start, end, duration]) cell.classList.add("assembly-participant-time");
+      const statusCell = row.insertCell();
+      const actions = row.insertCell();
+      actions.className = "assembly-participant-actions";
+      actions.append(remove);
+
+      const zoomName = document.createElement("div");
+      zoomName.className = "assembly-zoom-name";
+      zoomName.textContent = originalName || "Sem nome no Zoom";
+      zoomName.title = zoomName.textContent;
+      detail.append(zoomName);
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.setAttribute("aria-label", "Incluir participante " + group.name);
+      checkbox.dataset.selectParticipant = "";
+      checkbox.disabled = !group.sessions.length;
+      selectionCell.append(styledCheckbox(checkbox));
+      const sessionChecks = [];
+      let sessionCount;
+      const expanded = document.createElement("tr");
+      rows.append(expanded);
+      participantRows.push({group, row, expanded, originalSessionCount: originalSessions.length});
+      expanded.className = "assembly-session-detail";
+      expanded.id = "assembly-sessions-" + group.id;
+      expanded.hidden = !group.sessionsExpanded;
+      const panel = expanded.insertCell();
+      panel.colSpan = row.cells.length;
+      let detailsRendered = false;
+      const sessionLabel = group.sessions.length === 1 ? "1 sessão" : group.sessions.length + " sessões";
+      const toggle = button(String(group.sessions.length), () => {
+        if (expanded.hidden && !detailsRendered) {
+          renderSessionDetails();
+          updateSelection();
+        }
+        expanded.hidden = !expanded.hidden;
+        group.sessionsExpanded = !expanded.hidden;
+        toggle.setAttribute("aria-expanded", String(!expanded.hidden));
+      });
+      toggle.classList.add("assembly-session-toggle");
+      toggle.prepend(rowIcon("M8 6h12 M8 12h12 M8 18h12 M4 6h.01 M4 12h.01 M4 18h.01"));
+      toggle.append(rowIcon("m9 18 6-6-6-6"));
+      toggle.setAttribute("aria-label", sessionLabel + " de " + group.name);
+      toggle.setAttribute("aria-controls", expanded.id);
+      toggle.setAttribute("aria-expanded", String(!expanded.hidden));
+      sessionCell.append(toggle);
+
+      function renderSessionDetails() {
+        detailsRendered = true;
+        const table = document.createElement("table");
+        table.className = "assembly-session-table";
+        const commonDay = commonSessionDay(group.sessions);
+        const heading = document.createElement("div");
+        heading.className = "assembly-session-caption";
+        const title = document.createElement("span");
+        title.textContent = commonDay ? "Sessões · " + commonDay : "Sessões";
+        sessionCount = document.createElement("span");
+        sessionCount.setAttribute("role", "status");
+        heading.append(title, sessionCount);
+        table.createCaption().append(heading);
+        const header = table.createTHead().insertRow();
+        for (const label of ["Incluir", "Sessão", "Nome original da sessão", "Entrada", "Saída", "Duração"]) {
+          const cell = document.createElement("th");
+          cell.scope = "col";
+          cell.textContent = label;
+          header.append(cell);
+        }
+        const sessionActionHeader = document.createElement("th");
+        sessionActionHeader.scope = "col";
+        sessionActionHeader.className = "assembly-session-actions";
+        sessionActionHeader.setAttribute("aria-label", "Desvincular sessão");
+        header.append(sessionActionHeader);
+        const sessionBody = table.createTBody();
+        const addSession = button("Adicionar sessão", () => openManualSession(group));
+        addSession.dataset.addSession = "";
+        if (group.sessions.length) {
+          panel.append(table);
+        } else {
+          const empty = document.createElement("p");
+          empty.textContent = "Nenhuma sessão no rascunho.";
+          panel.append(empty);
+        }
+        panel.append(addSession);
+        const sameNameCandidates = previousGroups?.slice(0, previousGroupCount)
+          .filter(other => !group.unit || !other.unit || group.unit === other.unit) ?? [];
+        const suggestedCandidate = groupsById.get(group.suggestion);
+        const mergeCandidates = new Set(sameNameCandidates);
+        if (suggestedCandidate) mergeCandidates.add(suggestedCandidate);
+        for (const candidate of mergeCandidates) {
+          const firstStart = participantDate(candidate.sessions[0]?.start);
+          panel.append(button("Agrupar com " + candidate.name + " · " + firstStart, () => {
+            if (!window.confirm("Agrupar estas sessões? Confirme que os dois registros são da mesma pessoa.")) return;
+            candidate.sessions = [...candidate.sessions, ...group.sessions]
+              .sort((left, right) => (left.start || "").localeCompare(right.start || ""));
+            candidate.sessionsExpanded = true;
+            if (candidate === suggestedCandidate) candidate.verified = true;
+            groups = groups.filter(other => other !== group);
+            updateReviewControls();
+            renderParticipants();
+            participantBody.querySelector(`[aria-controls="assembly-sessions-${candidate.id}"]`)?.focus();
+          }));
+        }
+        for (const [index, session] of group.sessions.entries()) {
+          const sessionRow = sessionBody.insertRow();
+          const sessionCheck = document.createElement("input");
+          sessionCheck.type = "checkbox";
+          sessionCheck.setAttribute("aria-label", "Incluir sessão " + (index + 1) + " de " + group.name);
+          sessionRow.insertCell().append(styledCheckbox(sessionCheck));
+          sessionRow.insertCell().textContent = String(index + 1);
+          sessionRow.insertCell().textContent = session.name || (session.manual ? "Sessão manual" : "—");
+          for (const value of [session.start, session.end]) {
+            sessionRow.insertCell().textContent = commonDay
+              ? sessionTimeFormat.format(new Date(value)) : participantDate(value);
+          }
+          sessionRow.insertCell().textContent = durationText(session.duration);
+          const removeSession = button("", () => {
+            const {detachedDetails, ...detachedSession} = session;
+            const detached = {id: nextManualId--, ...detachedDetails ?? participantDetails(group),
+              sessions: [detachedSession]};
+            group.sessions = group.sessions.filter(other => other !== session);
+            groups.splice(groups.indexOf(group) + 1, 0, detached);
+            if (!group.sessions.length) groups = groups.filter(other => other !== group);
+            find("participant-search").value = "";
+            updateReviewControls();
+            renderParticipants("Sessão devolvida à tabela de participantes.");
+            participantBody.querySelector(`[aria-controls="assembly-sessions-${detached.id}"]`)?.focus();
+          });
+          removeSession.dataset.removeSession = "";
+          removeSession.classList.add("assembly-row-control");
+          removeSession.append(rowIcon(removeIconPath));
+          removeSession.title = "Desvincular sessão e devolver à tabela de participantes";
+          removeSession.setAttribute("aria-label", `${removeSession.title}: sessão ${index + 1} de ${group.name || "participante manual"}`);
+          const sessionActions = sessionRow.insertCell();
+          sessionActions.className = "assembly-session-actions";
+          sessionActions.append(removeSession);
+          sessionChecks.push([sessionCheck, session]);
+          sessionCheck.addEventListener("change", () => {
+            session.included = sessionCheck.checked;
+            updateSelection();
+            updateReviewControls();
+          });
+        }
+      }
+
+      function updateSelection() {
+        const selected = group.sessions.filter(session => session.included);
+        if (sessionCount) {
+          sessionCount.textContent = selected.length + " de " + group.sessions.length + " selecionadas";
+        }
+        checkbox.checked = group.sessions.length > 0 ? selected.length === group.sessions.length : Boolean(group.manual);
+        checkbox.indeterminate = selected.length > 0 && !checkbox.checked;
+        for (const [control, session] of sessionChecks) control.checked = session.included;
+        const starts = selected.map(session => Date.parse(session.start)).filter(Number.isFinite);
+        const ends = selected.map(session => Date.parse(session.end)).filter(Number.isFinite);
+        start.textContent = participantDate(starts.length ? Math.min(...starts) : null);
+        end.textContent = participantDate(ends.length ? Math.max(...ends) : null);
+        duration.textContent = durationText(totalSessionSeconds(selected));
+        statusCell.textContent = group.manual ? "Inclusão manual" : originalSessions.some(session => session.status !== "in_meeting")
+          ? "Revisar situação" : group.verified ? "Identificado" : "Na reunião";
+      }
+
+      checkbox.addEventListener("change", () => {
+        for (const session of group.sessions) session.included = checkbox.checked;
+        updateSelection();
+        updateReviewControls();
+      });
+      if (!expanded.hidden) renderSessionDetails();
+      updateSelection();
+    }
+    filterParticipants(announcement);
+    participantBody.replaceChildren(rows);
   }
 
-  function focusNextParticipantField(input) {
-    const fields = Array.from(input.closest("[data-entries]").querySelectorAll("tr:not([hidden]) input[list]"));
-    const currentIndex = fields.indexOf(input);
-    if (currentIndex < 0) return;
-    fields[currentIndex + 1]?.focus();
+  function filterParticipants(announcement = "") {
+    const query = find("participant-search").value.trim().toLocaleLowerCase("pt-BR");
+    let visibleGroups = 0;
+    let visibleSessions = 0;
+    let visibleManualSessions = 0;
+    for (const {group, row, expanded, originalSessionCount} of participantRows) {
+      const matches = !query || [group.name, group.unit, ...group.sessions.map(session => session.name)]
+        .some(value => (value ?? "").toLocaleLowerCase("pt-BR").includes(query));
+      row.hidden = !matches;
+      expanded.hidden = !matches || !group.sessionsExpanded;
+      if (!matches) continue;
+      visibleGroups++;
+      visibleSessions += originalSessionCount;
+      visibleManualSessions += group.sessions.length - originalSessionCount;
+    }
+    const message = find("participant-status");
+    if (visibleGroups) {
+      const people = visibleGroups === 1 ? "1 participante" : visibleGroups + " participantes";
+      const sessions = visibleSessions === 1 ? "1 sessão do Zoom" : visibleSessions + " sessões do Zoom";
+      const manual = visibleManualSessions ? ` · ${visibleManualSessions} ${visibleManualSessions === 1 ? "sessão manual" : "sessões manuais"}` : "";
+      message.textContent = (announcement ? announcement + " " : "") + (query ? "Resultado da busca: " : "") + people + " · " + sessions + manual;
+    } else {
+      message.textContent = query ? "Nenhum participante corresponde à busca."
+        : "O Zoom não retornou sessões para conferência. Atualize os dados ou adicione um participante.";
+    }
+    find("participant-table-region").hidden = !visibleGroups;
   }
 
-  function fillHeader(header) {
-    for (const key of ["name", "cep", "address"]) {
-      review.elements["header_" + key].value = header[key];
+  function signatureField(label, input) {
+    const wrapper = document.createElement("label");
+    wrapper.append(label, input);
+    return wrapper;
+  }
+
+  function renderSignatures() {
+    const container = find("signature-fields");
+    container.replaceChildren();
+    signatures.forEach((signature, position) => {
+      const row = document.createElement("div");
+      row.className = "assembly-signature-row";
+      const role = field(signature.role, "Cargo", 100, value => { signature.role = value; });
+      const name = field(signature.name, "Nome opcional", 100, value => { signature.name = value; });
+      const remove = button("Remover", () => {
+        signatures.splice(position, 1);
+        renderSignatures();
+        updateReviewControls();
+        find("add-signature").focus();
+      });
+      remove.setAttribute("aria-label", "Remover assinatura " + (signature.role || (position + 1)));
+      row.append(signatureField("Cargo", role), signatureField("Nome (opcional)", name), remove);
+      container.append(row);
+    });
+    find("add-signature").disabled = signatures.length >= 3;
+  }
+
+  function renderHistory(history) {
+    const container = find("meeting-history");
+    const events = history.meeting || [];
+    container.replaceChildren(...events.map(event => {
+      const item = document.createElement("li");
+      item.textContent = [occurrenceDate(event.issued_at * 1000), event.actor, event.format === "selection" ? "Confirmação do nome original" : event.format.toUpperCase(),
+        event.topic, event.company_name, event.company_status === "original" ? "Nome original" : "",
+        event.success ? "Sucesso" : "Falha"].filter(Boolean).join(" · ");
+      return item;
+    }));
+    if (!events.length) {
+      const empty = document.createElement("li");
+      empty.textContent = "Nenhuma emissão registrada.";
+      container.append(empty);
     }
   }
 
-  function setLinkedCompany(result) {
-    linkedCompany = result.company_ref || (result.company_code ? {source: "systemar", id: result.company_code} : null);
-    const label = participantTabs[0].querySelector("[data-tab-label]");
-    const sourceName = catalogNames[linkedCompany?.source];
-    label.textContent = sourceName ? `Cadastro do condomínio (${sourceName})` : "Cadastro do condomínio";
-  }
-
-  function renderReview(result) {
-    participantSearch.value = "";
-    setLinkedCompany(result);
-    renderEntries(result);
-    manualRequired = false;
-    fillHeader(result.header);
-    find("company").textContent = selection.meeting.topic;
-    review.elements.remember_header.checked = false;
-    const addressMessage = {
-      saved: "Endereço salvo em relatório anterior.",
-      systemar: result.header.address ? "Endereço do Systemar." : "Endereço ausente no Systemar. Preencha os dados do condomínio.",
-      catalog: "Endereço do cadastro local.",
-      almah: "Endereço da listagem Almah. Confira os dados reconhecidos no documento.",
-    }[result.address_origin];
-    const catalogMessage = {
-      unavailable: "Systemar indisponível. Confira os dados do condomínio e dos participantes.",
-      unmatched: "Condomínio sem correspondência única no Systemar. Confira os dados antes de gerar o PDF.",
-      owners_unavailable: "Cadastro de unidades indisponível. Confira a lista de presença.",
-    }[result.catalog_status];
-    find("address-status").textContent = [addressMessage, catalogMessage].filter(Boolean).join(" ");
-    dialog.close();
+  function renderReview(result, {preserveHeader = false} = {}) {
+    model = result;
+    linkedCompany = result.company_ref;
+    closeCompanyOptions();
+    companyFeedback.textContent = "";
+    companyInput.value = selectedCompanyName();
+    groups = result.groups.map(group => ({
+      ...group, sessions: group.sessions.map(session => ({...session,
+        included: session.status === "in_meeting" || (result.participant_source === "csv_import" && !session.status),
+      })),
+    }));
+    if (!preserveHeader) {
+      signatures = result.signatures.map(signature => ({...signature}));
+      for (const key of ["name", "address", "cep"]) review.elements["header_" + key].value = result.header[key];
+      review.elements.remember_header.checked = false;
+    }
+    find("import-status").textContent = result.participant_source === "csv_import"
+      ? `Fonte: CSV do Zoom. ${result.participant_records} registros lidos e ${groups.length} participantes na tabela.`
+      : "";
+    find("company").textContent = selectedCompanyName() || selection.meeting.topic;
+    warning.hidden = result.company_status !== "unmatched";
+    find("original-option").hidden = result.company_status !== "unmatched";
+    originalConfirmation.checked = false;
+    find("correlation-status").textContent = result.company_status === "original" ? "Nome original confirmado." : "";
+    find("participant-search").value = "";
+    renderParticipants();
+    renderSignatures();
+    renderHistory(result.history);
+    updateReviewControls();
+    if (dialog.open) dialog.close();
     list.hidden = true;
     review.hidden = false;
-    find("back").focus();
   }
 
   async function loadReview(id, signal) {
@@ -685,281 +898,300 @@
     return response.json();
   }
 
-  function closeSuggestions() {
-    clearTimeout(searchTimer);
-    companySearch?.abort();
+  async function extract(refresh = false) {
+    if (extracting || exporting) return;
+    extracting = true;
+    setControls();
+    const signal = AbortSignal.any([viewRequest.signal, AbortSignal.timeout(240000)]);
+    const {account_alias, uuid} = selection.meeting;
+    const refreshStatus = find("refresh-status");
+    if (!refresh) refreshStatus.textContent = "";
+    const message = refresh ? refreshStatus : find("extraction-status");
+    message.textContent = "Carregando dados da reunião…";
+    extractionForm.hidden = true;
+    find("spinner").hidden = refresh;
+    try {
+      const response = await request(root.dataset.preview, {payload: {account_alias, uuid, refresh}, signal});
+      const {job_id: id} = await response.json();
+      const result = await loadReview(id, signal);
+      jobId = id;
+      renderReview(result);
+      status.textContent = "";
+      if (refresh) refreshStatus.textContent = "Dados atualizados.";
+      if (!refresh) find("company").focus();
+    } catch (error) {
+      if (!viewRequest.signal.aborted) {
+        message.textContent = error.message;
+        if (!refresh) extractionForm.hidden = false;
+      }
+    } finally {
+      extracting = false;
+      find("spinner").hidden = true;
+      setControls();
+      if (refresh && !viewRequest.signal.aborted) find("refresh-data").focus();
+    }
+  }
+
+  function selectMeeting(meeting, row) {
+    if (extracting || dialog.open) return;
+    viewRequest?.abort();
+    viewRequest = new AbortController();
+    selection = {meeting, row};
+    model = null;
+    dialog.showModal();
+    if (document.documentElement.hasAttribute("data-assembly-flow")) {
+      dialog.scrollIntoView({block: "center"});
+    }
+    find("selected-topic").textContent = meeting.topic;
+    extract();
+  }
+
+  async function changeCompany(payload) {
+    if (extracting || exporting) return;
+    extracting = true;
+    closeCompanyOptions();
+    companyFeedback.textContent = "";
+    setControls();
+    const signal = AbortSignal.any([viewRequest.signal, AbortSignal.timeout(60000)]);
+    status.textContent = "Atualizando condomínio…";
+    try {
+      const response = await request(root.dataset.preview + "/" + jobId + "/condominium", {payload, signal});
+      const {job_id: id} = await response.json();
+      const result = await loadReview(id, signal);
+      jobId = id;
+      renderReview(result);
+      status.textContent = "";
+    } catch (error) {
+      if (!viewRequest.signal.aborted) {
+        status.textContent = "";
+        companyFeedback.textContent = error.message;
+        companyInput.value = selectedCompanyName();
+        originalConfirmation.checked = false;
+      }
+    } finally {
+      extracting = false;
+      setControls();
+      if (!viewRequest.signal.aborted) companyInput.focus();
+    }
+  }
+
+  function selectedCompanyName() {
+    return model?.company_header?.name || (model?.company_status === "automatic" ? model.header.name : "");
+  }
+
+  function closeCompanyOptions() {
+    clearTimeout(companyTimer);
+    companyRequest?.abort();
     companyOptions.replaceChildren();
     companyOptions.hidden = true;
-    activeOption = -1;
-    companyName.setAttribute("aria-expanded", "false");
-    companyName.removeAttribute("aria-activedescendant");
+    companyInput.setAttribute("aria-expanded", "false");
+    companyInput.removeAttribute("aria-activedescendant");
+    companyResults = [];
+    activeCompanyIndex = -1;
+  }
+
+  function selectCompanyOption(index) {
+    const company = companyResults[index];
+    if (company) changeCompany({source: company.source, id: company.id});
+  }
+
+  function highlightCompanyOption(index) {
+    activeCompanyIndex = index;
+    for (const [position, option] of Array.from(companyOptions.children).entries()) {
+      option.setAttribute("aria-selected", String(position === index));
+    }
+    const option = companyOptions.children[index];
+    companyInput.setAttribute("aria-activedescendant", option.id);
+    option.scrollIntoView({block: "nearest"});
   }
 
   async function searchCompanies(query) {
     const controller = new AbortController();
-    companySearch = controller;
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
+    companyRequest = controller;
+    const signal = AbortSignal.any([controller.signal, viewRequest.signal, AbortSignal.timeout(15000)]);
     const url = new URL(root.dataset.condominiums, location.href);
     url.searchParams.set("q", query);
+    companyFeedback.textContent = "Buscando condomínios…";
     try {
       const {companies} = await (await request(url, {signal})).json();
-      if (signal.aborted) return;
-      for (const [index, company] of companies.entries()) {
-        const item = document.createElement("li");
-        item.id = "assembly-company-option-" + index;
-        item.setAttribute("role", "option");
-        item.setAttribute("aria-selected", "false");
-        const locationLabel = [company.city, company.state].filter(Boolean).join("/");
-        const sourceName = catalogNames[company.source] || "Systemar";
-        item.textContent = [company.code, company.name, locationLabel, sourceName].filter(Boolean).join(" – ");
-        item.addEventListener("mousedown", event => event.preventDefault());
-        item.addEventListener("click", () => changeCompany({
-          source: company.source || "systemar", id: company.id || company.code,
-        }));
-        companyOptions.append(item);
-      }
+      if (signal.aborted || companyInput.value.trim() !== query) return;
+      companyResults = companies;
+      companyOptions.replaceChildren(...companies.map((company, index) => {
+        const option = document.createElement("li");
+        option.id = "assembly-company-option-" + index;
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", "false");
+        option.textContent = [company.name, company.code, company.registration, company.city, company.state,
+          catalogNames[company.source]].filter(Boolean).join(" · ");
+        option.addEventListener("mousedown", event => event.preventDefault());
+        option.addEventListener("click", () => selectCompanyOption(index));
+        return option;
+      }));
       companyOptions.hidden = !companies.length;
-      companyName.setAttribute("aria-expanded", String(Boolean(companies.length)));
-      if (!companies.length) addressStatus.textContent = "Nenhum condomínio encontrado nos cadastros.";
+      companyInput.setAttribute("aria-expanded", String(Boolean(companies.length)));
+      companyFeedback.textContent = companies.length ? "" : "Nenhum condomínio encontrado.";
     } catch (error) {
-      if (!controller.signal.aborted) addressStatus.textContent = error.message;
+      if (!controller.signal.aborted && !viewRequest.signal.aborted && companyInput.value.trim() === query) {
+        companyFeedback.textContent = signal.aborted ? "A busca demorou. Tente novamente." : error.message;
+      }
     }
   }
 
-  async function changeCompany(company) {
-    if (!baseJobId || exporting) return;
-    addressLookup?.abort();
-    if (company) closeSuggestions();
-    companyChange?.abort();
-    const controller = new AbortController();
-    companyChange = controller;
-    applyingSelection = Boolean(company);
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]);
-    const url = root.dataset.preview + "/" + encodeURIComponent(baseJobId) + "/condominium";
-    addressStatus.textContent = "Atualizando o cadastro do relatório…";
-    try {
-      const payload = company?.source === "almah" ? company : {company_code: company?.id || ""};
-      const {job_id: id} = await (await request(url, {payload, signal})).json();
-      const result = await loadReview(id, signal);
-      if (signal.aborted) return;
-      jobId = id;
-      setLinkedCompany(result);
-      manualRequired = false;
-      if (company) {
-        fillHeader(result.company_header);
-        closeSuggestions();
-      }
-      renderEntries(result);
-      const sourceName = catalogNames[linkedCompany?.source];
-      addressStatus.textContent = result.catalog_status === "owners_unavailable"
-        ? "Unidades indisponíveis. Confira a lista de presença."
-        : sourceName ? `Cadastro ${sourceName} aplicado. Confira o endereço e a lista de presença.` : "";
-    } catch (error) {
-      if (!controller.signal.aborted) addressStatus.textContent = error.message;
-    } finally {
-      if (companyChange === controller) companyChange = null;
-    }
-  }
-
-  companyName.addEventListener("input", () => {
-    closeSuggestions();
-    if (companyChange && applyingSelection) {
-      companyChange.abort();
-      companyChange = null;
-    }
-    if (linkedCompany) {
-      if (!manualRequired) {
-        review.elements.header_address.value = "";
-        review.elements.header_cep.value = "";
-      }
-      manualRequired = true;
-      if (!companyChange) changeCompany(null);
-    }
-    const query = companyName.value.trim();
-    if (query.length >= 2) searchTimer = setTimeout(() => searchCompanies(query), 250);
+  companyInput.addEventListener("input", () => {
+    closeCompanyOptions();
+    companyFeedback.textContent = "";
+    const query = companyInput.value.trim();
+    if (query.length >= 2) companyTimer = setTimeout(() => searchCompanies(query), 250);
   });
-  companyName.addEventListener("blur", closeSuggestions);
-  companyName.addEventListener("keydown", event => {
-    if (event.isComposing) return;
+  companyInput.addEventListener("blur", () => {
+    closeCompanyOptions();
+    companyInput.value = selectedCompanyName();
+    companyFeedback.textContent = "";
+  });
+  companyInput.addEventListener("keydown", event => {
     if (event.key === "Escape") {
-      closeSuggestions();
-      return;
-    }
-    const options = companyOptions.children;
-    if (event.key === "Enter") {
       event.preventDefault();
-      if (activeOption >= 0) options[activeOption].click();
-      return;
-    }
-    if (!options.length) return;
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    event.preventDefault();
-    if (activeOption >= 0) options[activeOption].setAttribute("aria-selected", "false");
-    const step = event.key === "ArrowDown" ? 1 : -1;
-    activeOption = activeOption < 0 ? (step > 0 ? 0 : options.length - 1)
-      : (activeOption + step + options.length) % options.length;
-    const option = options[activeOption];
-    option.setAttribute("aria-selected", "true");
-    companyName.setAttribute("aria-activedescendant", option.id);
-    option.scrollIntoView({block: "nearest"});
-  });
-
-  find("lookup-address").addEventListener("click", async () => {
-    if (companyChange) {
-      addressStatus.textContent = "Aguarde a atualização do condomínio.";
-      return;
-    }
-    if (!linkedCompany || manualRequired) {
-      addressStatus.textContent = "Selecione um condomínio nas sugestões do cadastro.";
-      companyName.focus();
-      return;
-    }
-    addressLookup?.abort();
-    const controller = new AbortController();
-    addressLookup = controller;
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
-    const url = new URL(root.dataset.condominiums, location.href);
-    const sourceName = catalogNames[linkedCompany.source];
-    if (linkedCompany.source === "almah") {
-      url.searchParams.set("source", linkedCompany.source);
-      url.searchParams.set("id", linkedCompany.id);
-    } else {
-      url.searchParams.set("code", linkedCompany.id);
-    }
-    addressStatus.textContent = `Buscando endereço no cadastro ${sourceName}…`;
-    try {
-      const {address, cep} = await (await request(url, {signal})).json();
-      signal.throwIfAborted();
-      if (address) review.elements.header_address.value = address;
-      if (cep) review.elements.header_cep.value = cep;
-      if (address || cep) clearPdfPreview();
-      addressStatus.textContent = address ? `Endereço consultado no cadastro ${sourceName}.` :
-        "Endereço ausente no cadastro. Confira os dados manualmente.";
-    } catch (error) {
-      if (!controller.signal.aborted) addressStatus.textContent = error.message;
-    } finally {
-      if (addressLookup === controller) addressLookup = null;
+      closeCompanyOptions();
+      companyInput.value = selectedCompanyName();
+      companyFeedback.textContent = "";
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      selectCompanyOption(activeCompanyIndex);
+    } else if (companyResults.length && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+      event.preventDefault();
+      const last = companyResults.length - 1;
+      const next = event.key === "ArrowDown" ? (activeCompanyIndex + 1) % companyResults.length
+        : activeCompanyIndex <= 0 ? last : activeCompanyIndex - 1;
+      highlightCompanyOption(next);
     }
   });
-
-  async function extract() {
-    if (extracting || !selection) return;
+  find("participant-search").addEventListener("input", () => filterParticipants());
+  const participantsFile = find("participants-file");
+  const importButton = find("import-participants");
+  importButton.addEventListener("click", () => participantsFile.click());
+  participantsFile.addEventListener("change", async () => {
+    const file = participantsFile.files[0];
+    participantsFile.value = "";
+    if (!file || extracting || exporting || !jobId) return;
+    const message = find("import-status");
+    if (!/\.csv$/i.test(file.name) || !file.size || file.size > 10 * 1024 * 1024) {
+      message.textContent = "Selecione um CSV não vazio de até 10 MiB.";
+      return;
+    }
+    if (!window.confirm(`Substituir os participantes e suas edições em “${selection.meeting.topic}” pelos dados de “${file.name}”?`)) return;
     extracting = true;
-    extractionForm.hidden = true;
-    find("spinner").hidden = false;
-    find("extraction-status").textContent = "Extraindo e processando a lista de presença…";
-    const {account_alias, uuid} = selection.meeting;
-    const signal = AbortSignal.timeout(240000);
+    importButton.setAttribute("aria-busy", "true");
+    setControls();
+    message.textContent = "Importando participantes…";
+    const signal = AbortSignal.any([viewRequest.signal, AbortSignal.timeout(60000)]);
     try {
-      const payload = {account_alias, uuid};
-      const started = await (await request(root.dataset.preview, {payload, signal})).json();
-      jobId = baseJobId = started.job_id;
-      renderReview(await loadReview(jobId, signal));
+      const url = root.dataset.preview + "/" + encodeURIComponent(jobId) + "/participants-csv";
+      const {job_id: id} = await (await request(url, {csvFile: file, signal})).json();
+      const result = await loadReview(id, signal);
+      jobId = id;
+      renderReview(result, {preserveHeader: true});
     } catch (error) {
-      find("extraction-status").textContent = signal.aborted
-        ? "A extração está demorando. Tente novamente em instantes." : error.message;
-      extractionForm.hidden = false;
-      find("close").focus();
+      message.textContent = error.message;
     } finally {
-      find("spinner").hidden = true;
       extracting = false;
+      importButton.removeAttribute("aria-busy");
+      setControls();
+      importButton.focus();
     }
-  }
-
-  dialog.addEventListener("cancel", event => { if (extracting) event.preventDefault(); });
-  find("close").addEventListener("click", () => dialog.close());
-  extractionForm.addEventListener("submit", event => {
-    event.preventDefault();
-    extract();
   });
+  find("add-participant").addEventListener("click", () => {
+    groups.push({id: nextManualId--, name: "", unit: "", sessions: [], manual: true});
+    find("participant-search").value = "";
+    renderParticipants();
+    participantBody.lastElementChild?.querySelector('input[aria-label="Nome para o PDF"]')?.focus();
+    updateReviewControls();
+  });
+  find("add-signature").addEventListener("click", () => {
+    if (signatures.length >= 3) return;
+    signatures.push({role: "", name: ""});
+    renderSignatures();
+    updateReviewControls();
+  });
+  originalConfirmation.addEventListener("change", () => {
+    if (originalConfirmation.checked) changeCompany({use_original: true});
+  });
+  find("refresh-data").addEventListener("click", () => extract(true));
+  find("lookup-address").addEventListener("click", async () => {
+    if (!linkedCompany || extracting || exporting) return;
+    const url = new URL(root.dataset.condominiums, location.href);
+    for (const [key, value] of Object.entries(linkedCompany)) url.searchParams.set(key, value);
+    try {
+      const header = await (await request(url, {signal: viewRequest.signal})).json();
+      review.elements.header_address.value = header.address;
+      review.elements.header_cep.value = header.cep;
+      updateReviewControls();
+    } catch (error) {
+      if (!viewRequest.signal.aborted) status.textContent = error.message;
+    }
+  });
+  for (const key of ["header_name", "header_address", "header_cep"]) {
+    review.elements[key].addEventListener("input", updateReviewControls);
+  }
   find("back").addEventListener("click", () => {
-    clearPdfPreview();
-    closeSuggestions();
-    addressLookup?.abort();
-    companyChange?.abort();
-    companyChange = null;
-    jobId = baseJobId = null;
+    if (extracting || exporting) return;
+    viewRequest.abort();
+    closeCompanyOptions();
+    updateReviewControls();
     review.hidden = true;
     list.hidden = false;
-    selection.row.focus();
-    if (!selection.row.isConnected) search.elements.topic.focus();
+    selection.row.querySelector("button")?.focus();
+    loadMeetings(page);
   });
-  review.addEventListener("input", event => {
-    if (event.target === participantSearch || event.target.matches("[data-select-participant], [data-select-visible]")) return;
-    if (["header_name", "header_address", "header_cep"].includes(event.target.name)) addressLookup?.abort();
-    if (["header_address", "header_cep"].includes(event.target.name) && !companyChange && !manualRequired) {
-      find("address-status").textContent = "";
-    }
-    clearPdfPreview();
-  });
-  review.addEventListener("keydown", event => {
-    const input = event.target;
-    if (event.key === "Enter" && !event.isComposing &&
-      (input === participantSearch || input.matches("[data-select-participant], [data-select-visible]") ||
-        ["header_cep", "header_address"].includes(input.name))) {
-      event.preventDefault();
-      return;
-    }
-    if (event.key !== "Enter" || event.repeat || event.isComposing
-      || !(input instanceof HTMLInputElement) || !input.closest("[data-entries]")) return;
-    // Mantém o Enter nativo para aceitar uma sugestão; o envio implícito é barrado no submit.
-    participantEnterTarget = input;
-  });
-  document.addEventListener("keyup", event => {
-    if (event.key !== "Enter" || !participantEnterTarget) return;
-    const input = participantEnterTarget;
-    participantEnterTarget = null;
-    if (input.isConnected) focusNextParticipantField(input);
-  }, true);
-  window.addEventListener("blur", () => { participantEnterTarget = null; });
+  extractionForm.addEventListener("submit", event => { event.preventDefault(); extract(); });
+  find("close").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("cancel", event => { if (extracting) event.preventDefault(); });
+
   review.addEventListener("submit", async event => {
     event.preventDefault();
-    if (participantEnterTarget) return;
-    if (!jobId || !event.submitter || exporting) return;
-    addressLookup?.abort();
-    if (companyChange || manualRequired) {
-      addressStatus.textContent = companyChange ? "Aguarde a atualização do condomínio." : "Edite o nome ou selecione um condomínio para atualizar a lista.";
+    if (!event.submitter?.matches("[data-export]") || event.submitter.disabled || exporting) return;
+    const format = event.submitter.value;
+    if (model.history.meeting.some(event => event.success && event.format === format)
+      && !window.confirm("Já existe uma emissão deste formato para a reunião. Gerar novamente?")) return;
+    const entries = groups.filter(includesParticipant).map(group => ({
+      group_id: group.id,
+      reorganized: group.id < 0,
+      name: group.name, unit: group.unit, manual: Boolean(group.manual),
+      session_ids: group.sessions.filter(session => session.included && !session.manual).map(session => session.id),
+      manual_sessions: group.sessions.filter(session => session.included && session.manual)
+        .map(session => ({join_time: session.start, leave_time: session.end, name: session.name})),
+    }));
+    if (format !== "csv" && (entries.some(entry => !entry.name.trim()) || signatures.some(signature => !signature.role.trim()))) {
+      status.textContent = "Preencha os nomes dos participantes e os cargos das assinaturas.";
       return;
     }
-    closeSuggestions();
-    const format = event.submitter.value;
-    const payload = {job_id: jobId};
-    if (format !== "csv") {
-      payload.header = Object.fromEntries(["name", "address", "cep"].map(key => [key, review.elements["header_" + key].value]));
-      payload.remember_header = review.elements.remember_header.checked;
-    }
-    if (format !== "csv") payload.entries = collectParticipantRows();
-    const status = find("review-status");
+    const header = Object.fromEntries(["name", "address", "cep"].map(key => [key, review.elements["header_" + key].value]));
+    const payload = {job_id: jobId, entries, signatures, header,
+      remember_header: review.elements.remember_header.checked};
     exporting = true;
-    const controls = [...review.querySelectorAll("button:not(:disabled), input:not(:disabled), select:not(:disabled)")];
-    controls.forEach(control => { control.disabled = true; });
+    setControls();
     status.textContent = "Preparando arquivo…";
     try {
-      const response = await request(root.dataset[format], {payload, signal: AbortSignal.timeout(60000)});
+      const response = await request(root.dataset[format], {payload, signal: AbortSignal.any([viewRequest.signal, AbortSignal.timeout(60000)])});
       const url = URL.createObjectURL(await response.blob());
-      if (format === "previewPdf") {
-        clearPdfPreview();
-        previewUrl = url;
-        frame.src = url;
-        frame.hidden = false;
-        find("preview-message").hidden = true;
-        status.textContent = "Prévia atualizada.";
-      } else {
-        const link = document.createElement("a");
-        link.href = url;
-        const prefix = format === "pdf" ? "lista-de-presenca" : "participantes";
-        link.download = `${prefix}-${selection.meeting.meeting_id}.${format}`;
-        document.body.append(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        status.textContent = "Arquivo gerado. Confira os downloads do navegador.";
-      }
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = (format === "pdf" ? "lista-de-presenca" : "participantes") + "-" + selection.meeting.meeting_id + "." + format;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      status.textContent = "Arquivo gerado. Confira os downloads do navegador.";
     } catch (error) {
       status.textContent = error.message;
     } finally {
-      controls.forEach(control => { control.disabled = false; });
+      try {
+        model.history = (await loadReview(jobId, viewRequest.signal)).history;
+        renderHistory(model.history);
+      } catch {
+        // A mensagem da emissão continua disponível se a consulta do histórico falhar.
+      }
       exporting = false;
+      setControls();
     }
   });
 
