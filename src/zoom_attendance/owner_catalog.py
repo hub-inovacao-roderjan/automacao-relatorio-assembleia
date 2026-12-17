@@ -8,10 +8,12 @@ from pathlib import Path
 AMBIGUOUS_OWNER = "Unidade ou nome ambíguo"
 DEVICE_PREFIX = re.compile(r"^(?:iphone|samsung)(?=$|[\s:–—-])[\s:–—-]*")
 UNIT_LABEL = re.compile(
-    r"\b(?:apto|apartamento|unidade|ap)\b[\s.:–—#-]*([a-z]*[0-9][a-z0-9]*)\b",
+    r"\b(?:apto|apt|apartamento|unidade|unid|ap)(?:\b|(?=[0-9]))[\s.:–—#-]*([a-z]*[0-9][a-z0-9]*)\b",
     re.IGNORECASE | re.ASCII,
 )
 UNIT_TOKEN = re.compile(r"(?<!\S)([0-9]+)(?=$|\s)")
+ATTACHED_UNIT_SUFFIX = re.compile(r"(?<=[^\W\d_])[-–—]\s*([0-9]+)$")
+BLOCK_UNIT = re.compile(r".+\s+-\s+([0-9]+)$")
 
 
 def normalize_name(name: str) -> str:
@@ -39,10 +41,11 @@ class OwnerCatalog:
         self.by_email = defaultdict(set)
         self.unit_codes = defaultdict(set)
         self.owners = set(owners)
-        for unit in units:
+        for unit in set(units) | {owner.unit for owner in self.owners}:
             self.unit_codes[unit_key(unit)].add(unit)
+            if match := BLOCK_UNIT.fullmatch(unit):
+                self.unit_codes[unit_key(match[1])].add(unit)
         for owner in self.owners:
-            self.unit_codes[unit_key(owner.unit)].add(owner.unit)
             key = normalize_name(owner.official_name)
             self.by_name[key].add(owner)
             if key:
@@ -65,6 +68,24 @@ class OwnerCatalog:
         )
         matches = {value for value in values if normalized_query in normalize_name(value)}
         return sorted(matches, key=str.casefold)[:max(1, min(limit, 20))]
+
+    def compare_name(self, name: str, *, unit: str = "", limit: int = 5) -> dict:
+        key = normalize_name(name)
+        if not key:
+            return {"status": "empty", "candidates": []}
+        owners = [owner for owner in self.owners if not unit or unit_key(owner.unit) == unit_key(unit)]
+        exact = [owner for owner in owners if normalize_name(owner.official_name) == key]
+        candidates = exact or [owner for owner in owners if len(key) >= 2 and key in normalize_name(owner.official_name)]
+        candidates.sort(key=lambda owner: (normalize_name(owner.official_name), owner.unit, owner.official_name))
+        if exact:
+            status = "exact" if len(exact) == 1 else "multiple"
+        else:
+            status = "suggested" if candidates else "none"
+            candidates = candidates[:limit]
+        return {"status": status, "candidates": [
+            {"name": owner.official_name, "unit": owner.unit, "match": "exact" if exact else "suggested"}
+            for owner in candidates
+        ]}
 
     def match(self, name: str, email: str = "", *, unit: str = "") -> tuple[Owner | None, str]:
         key = normalize_name(name)
@@ -101,6 +122,9 @@ class OwnerCatalog:
             if normalize_name(name) in self.by_name:
                 return "", name, False
             candidates = list(UNIT_TOKEN.finditer(name))
+            if match := ATTACHED_UNIT_SUFFIX.search(name):
+                if not candidates or candidates[-1].span(1) != match.span(1):
+                    candidates.append(match)
         if not candidates:
             return "", name, False
         codes = {unit for hit in candidates for unit in self.unit_codes.get(unit_key(hit[1]), ())}

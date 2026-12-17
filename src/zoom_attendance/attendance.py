@@ -2,8 +2,9 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from .meetings import MeetingOccurrence, parse_timestamp
+from .zoom_csv_import import parse_zoom_display_name
 from .owner_catalog import (
-    AMBIGUOUS_OWNER, DEVICE_PREFIX, UNIT_LABEL, UNIT_TOKEN, Owner, OwnerCatalog, normalize_name,
+    AMBIGUOUS_OWNER, DEVICE_PREFIX, UNIT_LABEL, UNIT_TOKEN, Owner, OwnerCatalog, normalize_name, unit_key,
 )
 
 
@@ -28,6 +29,8 @@ class AttendanceReport:
     company_code: str = ""
     company_name: str = ""
     company_details: tuple[str, ...] = ()
+    source: str = "zoom_api"
+    company_status: str = ""
 
 
 def presence_identity(raw: dict, index: int) -> tuple[str, str | int]:
@@ -116,7 +119,22 @@ def union_seconds(intervals) -> int:
     return int(seconds)
 
 
-def build_attendance(meeting: MeetingOccurrence, participants: list[dict], catalog: OwnerCatalog, summary: dict | None = None):
+def session_interval(raw):
+    try:
+        start = parse_timestamp(raw.get("join_time"))
+        end = parse_timestamp(raw.get("leave_time"))
+    except (TypeError, ValueError):
+        return None
+    return (start, end) if end >= start else None
+
+
+def session_total_seconds(sessions):
+    intervals = [interval for raw in sessions
+                 if raw.get("status") != "in_waiting_room" and (interval := session_interval(raw))]
+    return union_seconds(intervals) if intervals else None
+
+
+def build_attendance(meeting: MeetingOccurrence, participants: list[dict], catalog: OwnerCatalog, summary: dict | None = None, *, source="zoom_api"):
     rows = []
     pending = []
     groups = defaultdict(list)
@@ -124,8 +142,12 @@ def build_attendance(meeting: MeetingOccurrence, participants: list[dict], catal
         name = str(raw.get("name") or raw.get("user_name") or "")
         row = AttendanceRow(raw, name)
         rows.append(row)
-        if raw.get("status") == "in_meeting":
+        if raw.get("status") == "in_meeting" or (source == "csv_import" and not raw.get("status") and raw.get("join_time")):
             row.reported_unit, row.display_name, ambiguous_unit = catalog.unit_hint(name)
+            if source == "csv_import":
+                display_name, unit = parse_zoom_display_name(name)
+                if unit:
+                    row.display_name, row.reported_unit, ambiguous_unit = display_name, unit, False
             if ambiguous_unit:
                 row.reason = AMBIGUOUS_OWNER
             else:
@@ -136,6 +158,8 @@ def build_attendance(meeting: MeetingOccurrence, participants: list[dict], catal
         elif raw.get("status") == "in_waiting_room":
             row.reason = "Sala de espera"
         else:
+            if not raw.get("status") and raw.get("join_time"):
+                row.reported_unit, row.display_name, _ = catalog.unit_hint(name)
             row.reason = "Situação de presença não informada"
             pending.append((name or "(Sem nome no Zoom)", row.reason))
 
@@ -159,9 +183,135 @@ def build_attendance(meeting: MeetingOccurrence, participants: list[dict], catal
             row.owner, row.reason = owner, ""
             start, end = row.raw.get("join_time"), row.raw.get("leave_time")
             if start and end:
-                join, leave = parse_timestamp(start), parse_timestamp(end)
+                try:
+                    join, leave = parse_timestamp(start), parse_timestamp(end)
+                except (TypeError, ValueError, AttributeError):
+                    continue
                 if leave >= join:
                     owner_intervals.append((join, leave))
 
     confirmed = sorted(intervals, key=lambda owner: (owner.official_name.casefold(), owner.unit))
-    return AttendanceReport(meeting, rows, confirmed, pending, summary or {}, {owner: union_seconds(intervals[owner]) for owner in confirmed})
+    return AttendanceReport(meeting, rows, confirmed, pending, summary or {}, {owner: union_seconds(intervals[owner]) for owner in confirmed}, source=source)
+
+def merge_equal_zoom_names(groups):
+    by_name = defaultdict(list)
+    for group in groups:
+        names = {row.name.strip() for _, row in group["rows"]}
+        if len(names) == 1 and "" not in names:
+            by_name[next(iter(names))].append(group)
+
+    merged_ids = set()
+    for matching in by_name.values():
+        if len(matching) < 2:
+            continue
+        rows = [row for group in matching for _, row in group["rows"]]
+        owners = {row.owner for row in rows if row.owner}
+        units = {unit_key(unit) for row in rows
+                 for unit in (row.reported_unit, row.owner.unit if row.owner else "") if unit}
+        if len(owners) > 1 or len(units) > 1:
+            continue
+        first, *duplicates = matching
+        for duplicate in duplicates:
+            first["rows"].extend(duplicate["rows"])
+            first["keys"].update(duplicate["keys"])
+            merged_ids.add(duplicate["id"])
+    return [group for group in groups if group["id"] not in merged_ids]
+
+
+def review_groups(report: AttendanceReport, catalog: OwnerCatalog | None = None):
+    groups = []
+    identifiers = defaultdict(set)
+    for position, row in enumerate(report.rows):
+        raw = row.raw
+        status = raw.get("status")
+        if status == "in_waiting_room" or (status != "in_meeting" and not raw.get("join_time")):
+            continue
+        keys = {(field, value.strip().casefold()) for field in ("participant_user_id", "registrant_id", "user_email")
+                if isinstance(value := raw.get(field), str) and value.strip()}
+        identity_name = normalize_name(row.display_name or row.name)
+        identity_unit = row.owner.unit if row.owner else row.reported_unit
+        if report.source != "csv_import" and not keys and identity_name and identity_unit:
+            keys.add(("name_unit", (identity_name, unit_key(identity_unit))))
+        group_ids = set()
+        for identity_field in ("participant_user_id", "registrant_id", "user_email", "name_unit"):
+            group_ids = {identifier for key in keys if key[0] == identity_field
+                         for identifier in identifiers.get(key, ())}
+            if group_ids:
+                break
+        if len(group_ids) == 1:
+            group = groups[next(iter(group_ids))]
+            for identifier_field in ("participant_user_id", "registrant_id"):
+                known = {value for field, value in group["keys"] if field == identifier_field}
+                incoming = {value for field, value in keys if field == identifier_field}
+                if known and incoming and known.isdisjoint(incoming):
+                    group_ids.clear()
+                    break
+        if len(group_ids) != 1:
+            group = {"id": len(groups), "keys": set(), "rows": []}
+            groups.append(group)
+        group["keys"].update(keys)
+        group["rows"].append((position, row))
+        for key in keys:
+            identifiers[key].add(group["id"])
+
+    if report.source != "csv_import":
+        groups = merge_equal_zoom_names(groups)
+    result = []
+    for group in groups:
+        ordered = sorted(group["rows"], key=lambda entry: entry[1].raw.get("join_time") or "")
+        latest = ordered[-1][1]
+        if report.source == "csv_import":
+            latest = next((row for _, row in reversed(ordered) if parse_zoom_display_name(row.name)[1]), latest)
+        owners = {row.owner for _, row in ordered if row.owner}
+        owner = next(iter(owners)) if len(owners) == 1 else None
+        unit = owner.unit if owner else next(
+            (row.reported_unit for _, row in reversed(ordered) if row.reported_unit), "",
+        )
+        if report.source == "csv_import" and latest.reported_unit:
+            unit = latest.reported_unit
+        sessions = []
+        changed = len({normalize_name(row.name) for _, row in ordered if row.name}) > 1
+        for position, row in ordered:
+            interval = session_interval(row.raw)
+            sessions.append({
+                "id": position, "name": row.name, "start": row.raw.get("join_time"),
+                "end": row.raw.get("leave_time"), "duration": row.raw.get("duration"),
+                "status": row.raw.get("status"),
+                "interval": [int(value.timestamp() * 1000) for value in interval] if interval else None,
+                "label": ("Atual" if normalize_name(row.name) == normalize_name(latest.name) else "Antigo") if changed else "",
+            })
+        result.append({
+            "id": group["id"], "name": (latest.display_name if report.source == "csv_import" else "")
+            or (owner.official_name if owner else latest.display_name or latest.name or "(Sem nome no Zoom)"),
+            "unit": unit,
+            "verified": bool(owner or any(field != "name_unit" for field, _ in group["keys"])),
+            "sessions": sessions, "suggestion": None,
+            "duration": session_total_seconds(row.raw for _, row in ordered),
+        })
+        if catalog is not None:
+            result[-1]["comparison"] = catalog.compare_name(
+                latest.display_name or latest.name, unit=unit,
+            )
+
+    for group, entry in zip(groups, result):
+        if group["keys"]:
+            continue
+        first = entry["sessions"][0]
+        if not first["start"] or not first["name"]:
+            continue
+        candidates = []
+        for previous in result:
+            last = previous["sessions"][-1]
+            if previous is entry or not last["end"] or not last["name"]:
+                continue
+            if normalize_name(first["name"]) == normalize_name(last["name"]):
+                continue
+            try:
+                gap = (parse_timestamp(first["start"]) - parse_timestamp(last["end"])).total_seconds()
+            except (ValueError, TypeError):
+                continue
+            if 0 <= gap <= 60:
+                candidates.append(previous["id"])
+        if len(candidates) == 1:
+            entry["suggestion"] = candidates[0]
+    return result
