@@ -1,30 +1,31 @@
 * { box-sizing: border-box; }
 :root {
-  color-scheme: light;
-  --bg: #fff;
-  --text: #251d29;
-  --border: #dcd2e0;
-  --muted: #5e5564;
-  --primary: #7a3d8f;
-  --primary-soft: #f2e9f6;
-  --primary-soft-2: #eadcf1;
+  color-scheme: light dark;
+  --hub-surface: light-dark(#FFFFFF, #311036); /* hub-allow: hex-hardcoded - token oficial declarado neste módulo com iframe próprio. */
+  --bg: var(--hub-surface);
+  --hub-text: light-dark(#303030, #F5F5F5); /* hub-allow: hex-hardcoded - token oficial declarado neste módulo com iframe próprio. */
+  --text: var(--hub-text);
+  --hub-border: light-dark(#E0E0E0, #4A2A50); /* hub-allow: hex-hardcoded - token oficial declarado neste módulo com iframe próprio. */
+  --border: var(--hub-border);
+  --hub-text-muted: light-dark(#5C5C5C, #B8B8B8); /* hub-allow: hex-hardcoded - token oficial declarado neste módulo com iframe próprio. */
+  --muted: var(--hub-text-muted);
+  --hub-action: light-dark(#521C5B, #832F91); /* hub-allow: hex-hardcoded - token oficial declarado neste módulo com iframe próprio. */
+  --primary: var(--hub-action);
+  --primary-soft: color-mix(in srgb, var(--primary) 8%, var(--bg));
+  --primary-soft-2: color-mix(in srgb, var(--primary) 14%, var(--bg));
   --radius-md: 10px;
-  --shadow: 0 14px 36px #251d2929;
+  --hub-shadow-popover: 0 4px 12px rgba(49, 16, 54, 0.12);
+  --shadow: var(--hub-shadow-popover);
+  --hub-action-text: #FFFFFF; /* hub-allow: hex-hardcoded - token oficial declarado neste módulo com iframe próprio. */
+  --hub-border-control: light-dark(#8C8C8C, #9A7FA0); /* hub-allow: hex-hardcoded - token oficial declarado neste módulo com iframe próprio. */
+  --hub-focus-ring: light-dark(#832F91, #C58BD1); /* hub-allow: hex-hardcoded - token oficial declarado neste módulo com iframe próprio. */
+  --hub-status-danger: #B3261E; /* hub-allow: hex-hardcoded - token oficial de exclusão no iframe do módulo. */
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --bg: #1d222b;
-    --text: #ebedf2;
-    --border: #414658;
-    --muted: #adb6c8;
-    --primary: #a168bc;
-    --primary-soft: #352941;
-    --primary-soft-2: #44324e;
-  }
-}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 body {
   display: flex;
+  box-sizing: border-box;
   margin: 0;
   min-width: 0;
   height: 100dvh;
@@ -33,7 +34,7 @@ body {
   font: 14px system-ui, sans-serif;
 }
 .mini-button {
-  color: #fff;
+  color: var(--hub-action-text);
   background: var(--primary);
   border: 1px solid transparent;
   border-radius: 6px;
@@ -70,7 +71,7 @@ body {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
-  gap: 8px 10px;
+  gap: 8px 12px;
 }
 .assembly-filters { flex: 0 0 auto; }
 .assembly-reports label {
@@ -83,15 +84,14 @@ body {
 .assembly-filters label:has([name="email"]) { width: clamp(160px, 16vw, 220px); min-width: 0; }
 .assembly-filters select[name="email"] { width: 100%; text-overflow: ellipsis; }
 .assembly-filters label:has([name="meeting_id"]) { width: 140px; }
-.assembly-filters label:has([name="company_code"]) { width: 158px; }
 .assembly-filters label:has([type="date"]) { width: 142px; }
 .assembly-reports input, .assembly-reports select {
   width: 100%;
   min-width: 0;
-  height: 34px;
-  border: 1px solid var(--border);
+  height: 36px;
+  border: 1px solid var(--hub-border-control);
   border-radius: 8px;
-  padding: 0 9px;
+  padding: 0 8px;
   background: var(--bg);
   color: var(--text);
   font: inherit;
@@ -101,27 +101,27 @@ body {
 html[data-theme="dark"] .assembly-reports input[type="date"] { color-scheme: dark; }
 .assembly-reports .mini-button {
   min-height: 34px;
-  padding: 5px 11px;
+  padding: 4px 12px;
   font-size: 12px;
   white-space: nowrap;
 }
 .assembly-reports :is(button, input, select, [tabindex]):focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--hub-focus-ring);
   outline-offset: 2px;
 }
 .assembly-meetings {
   position: relative;
+  container: assembly-meetings / inline-size;
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 0 auto;
   flex-direction: column;
-  min-height: 0;
+  min-height: 145px;
   min-width: 0;
   border: 1px solid var(--border);
   border-radius: 10px;
-  overflow: hidden;
+  overflow: clip;
 }
-.assembly-table { min-width: 0; overflow: auto; overscroll-behavior: contain; }
-.assembly-meetings .assembly-table { height: 100%; scrollbar-gutter: stable; }
+.assembly-table { min-width: 0; overflow: auto; overscroll-behavior-x: contain; }
 .assembly-reports table {
   width: 100%;
   table-layout: fixed;
@@ -129,26 +129,34 @@ html[data-theme="dark"] .assembly-reports input[type="date"] { color-scheme: dar
   border-spacing: 0;
   font-variant-numeric: tabular-nums;
 }
-.assembly-meeting-table { min-width: 1040px; }
-.assembly-meeting-table col:nth-child(1) { width: 43%; }
-.assembly-meeting-table col:nth-child(2) { width: 17%; }
-.assembly-meeting-table col:nth-child(3) { width: 16%; }
-.assembly-meeting-table col:nth-child(4) { width: 24%; }
+.assembly-meeting-table { min-width: 880px; }
+.assembly-meeting-table col:nth-child(1) { width: 21%; }
+.assembly-meeting-table col:nth-child(2) { width: 13%; }
+.assembly-meeting-table col:nth-child(3) { width: 11%; }
+.assembly-meeting-table col:nth-child(4) { width: 15%; }
+.assembly-meeting-table col:nth-child(5) { width: 18%; }
+.assembly-meeting-table col:nth-child(6) { width: 22%; }
 .assembly-reports th, .assembly-reports td {
   height: 40px;
-  padding: 0 14px;
+  padding: 0 16px;
   vertical-align: middle;
   text-align: left;
   border-bottom: 1px solid var(--border);
 }
 .assembly-reports th {
-  position: sticky;
-  z-index: 1;
-  top: 0;
   background: color-mix(in srgb, var(--primary-soft) 55%, var(--bg));
   color: var(--muted);
   font-size: 12px;
   white-space: nowrap;
+}
+.assembly-reports :is(.assembly-meeting-table, .assembly-participant-table) > thead th {
+  position: sticky;
+  z-index: 1;
+  inset-block-start: 0;
+}
+/* Quando a tabela cabe, o cabeçalho usa a rolagem vertical da tela. */
+@container assembly-meetings (min-width: 880px) {
+  .assembly-meetings > .assembly-table { overflow: visible; }
 }
 .assembly-cell-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .assembly-meeting { cursor: pointer; transition: background-color 140ms ease; }
@@ -163,14 +171,14 @@ html[data-theme="dark"] .assembly-reports input[type="date"] { color-scheme: dar
   animation: assembly-pulse 1s ease-in-out infinite alternate;
 }
 @keyframes assembly-pulse { to { opacity: .4; } }
-.assembly-list-state { position: absolute; inset: 42px 0 0; display: grid; place-content: center; justify-items: center; gap: 10px; padding: 14px; text-align: center; }
+.assembly-list-state { position: absolute; inset: 42px 0 0; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 16px; text-align: center; }
 .assembly-list-state p { margin: 0; }
 .assembly-loading-line {
   position: absolute;
   z-index: 2;
   right: 12px;
   bottom: 10px;
-  padding: 6px 10px;
+  padding: 8px 12px;
   background: var(--bg);
   color: var(--muted);
   border: 1px solid var(--border);
@@ -198,7 +206,7 @@ html[data-theme="dark"] .assembly-reports input[type="date"] { color-scheme: dar
   box-shadow: var(--shadow);
   overflow-wrap: anywhere;
 }
-.assembly-dialog::backdrop { background: rgb(25 12 33 / 40%); backdrop-filter: blur(3px); }
+.assembly-dialog::backdrop { background: rgb(25 12 33 / 40%); }
 .assembly-spinner {
   display: inline-block;
   width: 26px;
@@ -212,70 +220,203 @@ html[data-theme="dark"] .assembly-reports input[type="date"] { color-scheme: dar
 .assembly-dialog h2, .assembly-review h2 { font-size: 19px; margin: 0; }
 .assembly-dialog form .assembly-actions { justify-content: center; margin-top: 12px; }
 .assembly-review { overflow: auto; }
-.assembly-review-header { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
-.assembly-review-header p { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
-.assembly-review-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
-  grid-template-rows: minmax(0, 1fr);
-  align-items: stretch;
-  gap: 14px;
-  flex: 1;
-  min-height: 350px;
+.assembly-review-header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.assembly-review-title { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.assembly-review-title h2 { font-size: 13px; font-weight: 400; color: var(--muted); overflow-wrap: anywhere; }
+.assembly-reports .assembly-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
 }
-.assembly-settings, .assembly-paper { min-width: 0; min-height: 0; margin: 0; padding: 12px; border: 1px solid var(--border); border-radius: 10px; }
-.assembly-settings { display: flex; flex-direction: column; gap: 10px; }
-.assembly-participant-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.assembly-participant-toolbar input { flex: 1 1 150px; min-width: 0; width: auto; }
-.assembly-participant-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
-.assembly-participant-tabs [aria-selected="true"] {
-  border-color: var(--primary);
-  box-shadow: inset 0 -2px var(--primary);
+.assembly-refresh-status { color: var(--muted); }
+.assembly-refresh-status:empty { display: none; }
+.assembly-refresh svg { transition: transform 180ms ease; }
+.assembly-refresh:enabled:is(:hover, :focus-visible) svg { transform: rotate(50deg); }
+@media (prefers-reduced-motion: reduce) {
+  .assembly-refresh:enabled:is(:hover, :focus-visible) svg { transform: none; }
 }
-.assembly-participant-panel { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; }
-.assembly-participant-panel .assembly-participant-scroll {
-  flex: 1;
+.assembly-emission { display: flex; align-items: center; gap: 8px; }
+.assembly-emission .assembly-cell-text { flex: 1; min-width: 0; }
+.assembly-open-meeting { flex: 0 0 auto; }
+.assembly-reports .assembly-row-control {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 26px;
+  width: 26px;
+  min-height: 26px;
+  padding: 0;
+  font-size: 16px;
+}
+.assembly-participant-table .assembly-row-control { margin: 0; }
+.assembly-reports .assembly-session-option { min-height: 24px; font-weight: 400; }
+.assembly-reports .assembly-participant-table .assembly-session-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px; /* hub-allow: espacamento-fora-da-escala - distância solicitada entre ícone e texto. */
+  justify-content: space-between;
+  width: 80px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 8px;
+  vertical-align: middle;
+  line-height: 1;
+  background: transparent;
+  border-color: var(--hub-border-control);
+}
+.assembly-session-toggle svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+}
+.assembly-session-toggle[aria-expanded="true"] svg:last-child { transform: rotate(90deg); }
+.assembly-reports .assembly-participant-table .assembly-session-toggle:enabled:hover { background: var(--primary-soft); }
+.assembly-reports .assembly-participant-table .assembly-session-toggle:enabled:active { background: var(--primary-soft-2); }
+.assembly-reports .assembly-participant-table .assembly-session-toggle:focus-visible {
+  outline-offset: -2px;
+  box-shadow: none;
+}
+.assembly-participant-table tbody .assembly-session-detail > td,
+.assembly-participant-table tbody .assembly-session-detail:hover > td {
+  padding: 12px 28px 16px;
+  background: var(--bg);
+  text-align: start;
+}
+.assembly-session-table {
+  width: 100%;
+  max-width: 960px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent;
 }
-.assembly-participant-scroll:focus-visible { outline-offset: -2px; }
-.assembly-participant-panel [data-add-first-entry] { align-self: flex-start; }
-
-.assembly-participant-table { min-width: 330px; }
-.assembly-col-select { width: 42px; }
-.assembly-col-unit { width: 82px; }
-.assembly-col-order { width: 50px; }
-.assembly-col-actions { width: 74px; }
-.assembly-participant-table :is(th, td) { padding: 4px 7px; }
-.assembly-participant-table th {
+.assembly-session-table caption {
+  padding-block-end: 8px;
+  font-weight: 600;
+  text-align: start;
+}
+.assembly-session-caption { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.assembly-session-caption [role="status"] { color: var(--muted); font-weight: 400; }
+.assembly-participant-table .assembly-session-table :is(th, td) {
   height: 36px;
-  background: color-mix(in srgb, var(--primary) 8%, var(--bg));
-}
-.assembly-participant-table th:nth-child(2),
-.assembly-participant-table th:nth-child(3) { padding-inline-start: 15px; }
-.assembly-participant-table :is(.assembly-participant-select, .assembly-participant-reorder, .assembly-participant-actions) {
+  padding: 4px 12px;
   text-align: center;
 }
-.assembly-participant-table td { height: 42px; transition: background-color 140ms ease; }
-.assembly-participant-table tr:last-child td { border-bottom-color: transparent; }
-.assembly-participant-table tbody tr:hover td { background: var(--primary-soft-2); }
-.assembly-participant-table tbody tr:has([data-select-participant]:checked) td {
-  background: color-mix(in srgb, var(--primary) 13%, var(--bg));
+.assembly-session-table th:first-child { width: 72px; }
+.assembly-session-table td small { display: block; color: var(--muted); }
+.assembly-participant-table .assembly-session-table tbody tr:not(:hover) > td { background: var(--bg); }
+.assembly-session-table :is(th, td):nth-child(3) { overflow-wrap: anywhere; text-align: start; }
+.assembly-session-table :is(th, td):nth-child(n + 4) { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.assembly-participant-table .assembly-session-table .assembly-session-actions {
+  text-align: end;
 }
-.assembly-participant-table tbody tr:has([data-select-participant]:checked):hover td {
-  background: color-mix(in srgb, var(--primary) 19%, var(--bg));
+.assembly-session-table th.assembly-session-actions { width: 64px; }
+.assembly-session-detail [data-add-session],
+.assembly-manual-session button {
+  min-block-size: 36px;
+  padding-inline: 8px;
+}
+.assembly-session-detail [data-add-session] { margin-block-start: 8px; }
+.assembly-manual-session form { display: grid; gap: 8px; }
+.assembly-manual-session form p { margin: 0; }
+.assembly-manual-session :is(input, select) {
+  min-inline-size: 0;
+  min-block-size: 36px;
+  padding-inline: 8px;
+  border: 1px solid var(--hub-border-control);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.assembly-manual-session input[aria-invalid="true"] { border-width: 2px; }
+.assembly-manual-session p[role="alert"]:empty { display: none; }
+.assembly-manual-session form .assembly-actions { justify-content: end; }
+.assembly-review-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  gap: 16px;
+  flex: 1 0 auto;
+}
+.assembly-settings { min-width: 0; padding: 16px; border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; gap: 8px; }
+.assembly-participant-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.assembly-participant-toolbar [data-participant-search] { flex: 0 1 360px; width: 100%; min-width: 0; }
+.assembly-participant-scroll {
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.assembly-participant-scroll:focus-visible { outline-offset: -2px; }
+.assembly-participant-table { width: 100%; min-width: 1260px; table-layout: fixed; }
+.assembly-settings:has(> .assembly-participant-scroll) { container: assembly-participants / inline-size; }
+@container assembly-participants (min-width: 1262px) {
+  .assembly-participant-scroll { overflow: visible; }
+}
+.assembly-col-select { width: 48px; }
+.assembly-col-unit { width: 88px; }
+.assembly-col-time { width: 136px; }
+.assembly-col-duration { width: 96px; }
+.assembly-col-status { width: 110px; }
+.assembly-col-actions { width: 64px; }
+.assembly-col-comparison { width: 240px; }
+.assembly-col-sessions { width: 100px; }
+.assembly-catalog-control { position: relative; }
+.assembly-reports .assembly-catalog-control select {
+  display: block;
+  appearance: none;
+  height: 34px;
+  border-radius: 6px;
+  padding-inline: 8px 32px;
+  text-overflow: ellipsis;
+}
+.assembly-catalog-control svg {
+  position: absolute;
+  inset-inline-end: 8px;
+  inset-block-start: calc(50% - 8px);
+  width: 16px;
+  height: 16px;
+  fill: none;
+  pointer-events: none;
+}
+.assembly-catalog-control select:disabled { color: var(--muted); opacity: 1; }
+.assembly-catalog-control:has(select:disabled) svg { color: var(--muted); }
+.assembly-zoom-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.assembly-participant-table :is(th, td) { padding: 4px 8px; }
+.assembly-participant-table th {
+  height: 36px;
+  background: color-mix(in srgb, var(--text) 5%, var(--bg));
+  font-weight: 600;
+}
+.assembly-participant-table > thead th,
+.assembly-participant-row > td { text-align: center; vertical-align: middle; }
+.assembly-participant-table :is(th, td).assembly-align-start { text-align: start; }
+.assembly-participant-row > td {
+  height: 48px;
+  padding-block: 6px; /* hub-allow: espacamento-fora-da-escala - espaço para controle de 34px e divisória na linha de 48px. */
+}
+.assembly-participant-row > :nth-child(5),
+.assembly-participant-table > thead th:nth-child(5) { border-inline-start: 1px solid var(--border); }
+.assembly-participant-table td.assembly-participant-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.assembly-participant-table td:nth-child(3) input { text-align: center; text-overflow: clip; }
+.assembly-participant-table tr:last-child td { border-bottom-color: transparent; }
+.assembly-participant-table tbody tr:hover > td { background: var(--primary-soft); }
+.assembly-participant-table tbody tr:has(> td [data-select-participant]:checked) > td {
+  background: color-mix(in srgb, var(--text) 2%, var(--bg));
+}
+.assembly-participant-table tbody tr:has(> td [data-select-participant]:checked):hover > td {
+  background: var(--primary-soft);
 }
 .assembly-participant-table input[list] {
   box-sizing: border-box;
   display: block;
-  height: 32px;
-  padding-inline: 7px;
-  border-color: color-mix(in srgb, var(--border) 75%, transparent);
+  height: 34px;
+  padding-inline: 8px;
+  border-color: var(--hub-border-control);
   border-radius: 6px;
   text-overflow: ellipsis;
 }
+.assembly-participant-table input[list]:hover,
+.assembly-catalog-control select:enabled:hover { border-color: var(--hub-focus-ring); }
 .assembly-participant-table input[list]:focus { text-overflow: clip; }
 .assembly-participant-table input[list]:focus-visible { outline-offset: 0; }
 
@@ -328,7 +469,7 @@ html[data-theme="dark"] .assembly-reports input[type="date"] { color-scheme: dar
   width: 9px;
   border-top: 2px solid white;
 }
-.assembly-checkbox input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 2px; }
+.assembly-checkbox input:focus-visible + span { outline: 2px solid var(--hub-focus-ring); outline-offset: 2px; }
 .assembly-checkbox input:disabled { cursor: default; }
 .assembly-checkbox input:disabled + span { opacity: .45; }
 @media (forced-colors: active) {
@@ -341,21 +482,21 @@ html[data-theme="dark"] .assembly-reports input[type="date"] { color-scheme: dar
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 10px;
-  padding-top: 9px;
+  gap: 8px 12px;
+  padding-top: 8px;
   border-top: 1px solid var(--border);
 }
-.assembly-participant-footer .assembly-actions { gap: 6px; }
-.assembly-participant-selection { margin-inline-start: auto; align-items: center; }
+.assembly-participant-footer .assembly-actions { gap: 8px; }
+.assembly-participant-selection { font-variant-numeric: tabular-nums; }
 .assembly-participant-selection [data-selected-count] { font-variant-numeric: tabular-nums; }
 .assembly-participant-actions > div { display: flex; justify-content: center; gap: 4px; }
-.assembly-reports .assembly-participant-table .mini-button {
+.assembly-reports .assembly-participant-table :is(.assembly-participant-reorder, .assembly-participant-actions, .assembly-session-actions) .mini-button {
   display: inline-grid;
   place-items: center;
   min-width: 0;
   min-height: 0;
-  width: 26px;
-  height: 26px;
+  width: 34px;
+  height: 34px;
   padding: 0;
   border-color: transparent;
   border-radius: 5px;
@@ -365,6 +506,16 @@ html[data-theme="dark"] .assembly-reports input[type="date"] { color-scheme: dar
   line-height: 1;
   vertical-align: middle;
   transition: background-color 140ms ease, color 140ms ease;
+}
+.assembly-participant-table :is(.assembly-participant-actions, .assembly-session-actions) svg { width: 16px; height: 16px; }
+.assembly-participant-row .assembly-checkbox span { width: 18px; height: 18px; }
+.assembly-participant-row .assembly-checkbox input:disabled + span { opacity: .55; }
+.assembly-participant-table td:not(.assembly-participant-actions, .assembly-session-actions) > .mini-button:not(.assembly-session-toggle) {
+  display: block;
+  max-width: 100%;
+  margin-block-start: 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .assembly-reports .assembly-participant-table .mini-button:hover {
   background: var(--primary-soft);
@@ -377,12 +528,11 @@ html[data-theme="dark"] .assembly-reports input[type="date"] { color-scheme: dar
   content: "";
   width: 10px;
   height: 15px;
-  background: radial-gradient(circle, currentColor 1px, transparent 1.5px) 0 0 / 5px 5px;
+  border-inline: 2px dotted currentColor;
 }
-.assembly-reports .assembly-participant-table [data-row-action="remove"]:hover,
-.assembly-participant-selection [data-delete-selected]:enabled:hover {
-  color: var(--danger, #c24141);
-  background: color-mix(in srgb, var(--danger, #c24141) 10%, var(--bg));
+.assembly-reports .assembly-participant-table :is([data-row-action="remove"], [data-remove-session]):is(:hover, :focus-visible) {
+  color: var(--hub-action-text);
+  background: var(--hub-status-danger);
 }
 .assembly-row-dragging { opacity: .5; }
 .assembly-drop-before td { box-shadow: inset 0 2px var(--primary); }
@@ -391,19 +541,10 @@ html[data-theme="dark"] .assembly-reports input[type="date"] { color-scheme: dar
 .assembly-participant-source:empty,
 .assembly-settings [hidden] { display: none; }
 .assembly-settings p { margin: 0; }
-.assembly-paper { display: flex; flex-direction: column; }
-.assembly-paper header { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 6px; }
 .assembly-review-layout h3 { margin: 0; font-size: 15px; }
-.assembly-paper p { color: var(--muted); }
-.assembly-paper iframe { margin-top: 10px; width: 100%; flex: 1; min-height: 0; border: 0; }
 
 @media (max-width: 760px) {
   .assembly-review-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; }
-  .assembly-settings .assembly-table { max-height: 360px; }
-  .assembly-paper { min-height: 310px; }
-}
-@media (max-height: 539px) {
-  .assembly-meetings .assembly-table { height: 48dvh; min-height: 145px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .assembly-reports * { animation: none !important; transition: none !important; }
@@ -413,44 +554,96 @@ html[data-theme="dark"] .assembly-reports input[type="date"] { color-scheme: dar
   display: flex;
   flex-wrap: wrap;
   align-items: end;
-  gap: 6px 10px;
+  gap: 8px;
   min-width: 0;
   margin: 0;
-  padding: 6px 12px 10px;
+  padding: 8px 12px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
 }
-.assembly-company-search { position: relative; flex: 1 1 220px; min-width: 0; }
+.assembly-header-fields input:not([type="checkbox"]) { height: 34px; }
+.assembly-field-feedback:not(label) { flex: 0 0 100%; }
+.assembly-company-search, .assembly-name-field { flex: 1 1 220px; min-width: 0; }
+.assembly-company-search { position: relative; }
+.assembly-cep-field { flex: 0 0 100px; }
+.assembly-company-search label { margin-bottom: 4px; }
 .assembly-company-search [role="listbox"] {
   position: absolute;
   z-index: 5;
   inset-inline: 0;
+  inset-block-start: 100%;
   margin: 4px 0 0;
   padding: 4px;
-  max-height: 240px;
+  max-height: min(240px, 40dvh);
   overflow: auto;
   list-style: none;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel, Canvas);
-  box-shadow: 0 8px 20px #0003;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  box-shadow: var(--shadow);
 }
 .assembly-company-search [role="option"] {
   padding: 8px;
-  border-radius: 4px;
+  min-height: 36px;
   cursor: pointer;
   overflow-wrap: anywhere;
 }
-.assembly-company-search [role="option"]:hover,
-.assembly-company-search [aria-selected="true"] {
-  background: var(--control-hover, #8b5cf626);
-  outline: 1px solid var(--accent, #8b5cf6);
+.assembly-company-search [role="option"]:is(:hover, [aria-selected="true"]) {
+  background: var(--primary-soft);
+  outline: 1px solid var(--primary);
   outline-offset: -1px;
 }
-.assembly-header-fields > label:first-of-type { width: 100px; }
-.assembly-address-field { display: flex; align-items: end; flex-wrap: wrap; gap: 6px; flex: 2 1 300px; min-width: 0; }
+.assembly-address-field { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; flex: 2 1 300px; min-width: 0; }
 .assembly-address-field label { flex: 1 1 155px; min-width: 0; }
-.assembly-header-fields .assembly-remember { display: flex; align-items: center; min-height: 34px; }
-.assembly-header-fields input[type="checkbox"] { width: 16px; height: 16px; }
-.assembly-header-fields p { flex-basis: 100%; margin: 0; color: var(--muted); }
-.assembly-header-fields p:empty { display: none; }
+.assembly-reports .assembly-inline-check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  min-height: 36px;
+  width: fit-content;
+}
+.assembly-reports :is(.assembly-inline-check, .assembly-participant-table) input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  flex: 0 0 auto;
+  accent-color: var(--primary);
+}
+.assembly-header-fields p, .assembly-participant-status, .assembly-export-hint { margin: 0; }
+.assembly-header-fields p:empty, .assembly-participant-status:empty, .assembly-export-hint:empty { display: none; }
+.assembly-signatures { min-width: 0; border: 0; border-block-start: 1px solid var(--border); margin: 0; padding: 8px 0 0; }
+.assembly-signatures legend { padding: 0; font-weight: 600; }
+.assembly-signature-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+  margin-block-end: 8px;
+}
+@media (max-width: 600px) {
+  .assembly-signature-row { grid-template-columns: minmax(0, 1fr); }
+  .assembly-signature-row button { justify-self: start; }
+}
+
+.assembly-correlation-warning {
+  display: block;
+  color: var(--text);
+  font-weight: 700;
+}
+
+.assembly-correlation-warning[hidden] { display: none; }
+.assembly-participant-table input:not([type="checkbox"]) { width: 100%; }
+
+.assembly-reports .assembly-participant-table .assembly-checkbox input {
+  width: 100%;
+  height: 100%;
+}
+@media (forced-colors: active) {
+  .assembly-reports .assembly-participant-table .assembly-checkbox input { width: 19px; height: 19px; }
+}
+html[data-assembly-flow] body { height: auto; }
+html[data-assembly-flow] :is(.assembly-list, .assembly-review) { overflow: visible; }
