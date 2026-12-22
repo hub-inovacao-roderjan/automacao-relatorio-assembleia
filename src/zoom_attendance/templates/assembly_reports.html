@@ -90,6 +90,15 @@
       </label>
       <p class="assembly-field-feedback" data-correlation-status role="status"></p>
     </fieldset>
+    <fieldset class="assembly-header-fields assembly-meeting-fields">
+      <legend>Dados da reunião no PDF</legend>
+      <label>ID da reunião <input name="meeting_id" inputmode="numeric" pattern="[0-9]{1,20}" maxlength="20" required></label>
+      <label>E-mail do anfitrião <input name="host_email" type="email" maxlength="254" required></label>
+      <label>Início <input name="start_time" type="datetime-local" step="1" aria-describedby="assembly-meeting-time-status" required></label>
+      <label>Fim <input name="end_time" type="datetime-local" step="1" aria-describedby="assembly-meeting-time-status" required></label>
+      <label>Duração <input name="meeting_duration" readonly></label>
+      <p id="assembly-meeting-time-status" class="assembly-field-feedback" data-meeting-time-status role="status">Horário de Brasília.</p>
+    </fieldset>
     <div class="assembly-review-layout">
       <section class="assembly-settings" aria-labelledby="assembly-participants-title">
         <h3 id="assembly-participants-title">Participantes</h3>
@@ -135,7 +144,7 @@
         <div class="assembly-participant-footer">
           <div class="assembly-actions">
             <button class="mini-button" type="submit" value="pdf" data-export disabled>Baixar PDF</button>
-            <button class="mini-button light" type="submit" value="csv" data-export disabled>Baixar CSV bruto do Zoom</button>
+            <button class="mini-button light" type="submit" value="csv" data-export formnovalidate disabled>Baixar CSV bruto do Zoom</button>
           </div>
           <p class="assembly-participant-selection assembly-participant-source" data-selected-count role="status"></p>
         </div>

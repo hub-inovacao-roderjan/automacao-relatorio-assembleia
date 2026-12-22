@@ -296,6 +296,33 @@
     return value + (offset === "GMT" ? "Z" : offset.slice(3));
   }
 
+  const meetingHeaderFields = ["meeting_id", "host_email", "start_time", "end_time"];
+  let meetingHeaderEdited = false;
+
+  function editedMeetingHeader() {
+    return Object.fromEntries(meetingHeaderFields.map(key => {
+      const input = review.elements[key];
+      const value = input.value.trim();
+      return [key, input.type === "datetime-local" && value ? sessionInputTimestamp(value) : value];
+    }));
+  }
+
+  function updateMeetingDuration() {
+    const {start_time, end_time} = editedMeetingHeader();
+    const elapsed = (Date.parse(end_time) - Date.parse(start_time)) / 1000;
+    const message = elapsed <= 0 ? "O fim deve ser posterior ao início da reunião." : "";
+    review.elements.end_time.setCustomValidity(message);
+    review.elements.meeting_duration.value = durationText(elapsed > 0 ? Math.floor(elapsed) : null);
+    find("meeting-time-status").textContent = message || "Horário de Brasília.";
+  }
+
+  for (const key of meetingHeaderFields) {
+    review.elements[key].addEventListener("input", () => {
+      meetingHeaderEdited = true;
+      updateMeetingDuration();
+    });
+  }
+
   function focusSessionAction(group) {
     const action = participantBody.querySelector(`#assembly-sessions-${group.id} [data-add-session]`);
     (action || find("participant-search")).focus();
@@ -517,8 +544,12 @@
     url.search = new URLSearchParams({field: "catalog", q: query});
     catalogStatus.textContent = "Buscando cadastros…";
     try {
-      const {suggestions, unavailable = []} = await (await request(url, {signal})).json();
+      const {suggestions, unavailable = [], catalog_status} = await (await request(url, {signal})).json();
       if (signal.aborted || !catalogDialog.open) return;
+      if (catalog_status === "not_selected") {
+        catalogStatus.textContent = "Selecione um condomínio para buscar moradores.";
+        return;
+      }
       for (const candidate of suggestions) {
         const option = button(candidate.name, () => {
           applyCatalogResult(candidate);
@@ -942,6 +973,14 @@
   function renderReview(result, {preserveHeader = false} = {}) {
     model = result;
     linkedCompany = result.company_ref;
+    if (!meetingHeaderEdited) {
+      for (const key of meetingHeaderFields) {
+        const input = review.elements[key];
+        const value = result.meeting_header[key];
+        input.value = input.type === "datetime-local" ? value.slice(0, 19) : value;
+      }
+      updateMeetingDuration();
+    }
     closeCompanyOptions();
     companyFeedback.textContent = "";
     companyInput.value = selectedCompanyName();
@@ -1022,6 +1061,7 @@
     viewRequest?.abort();
     viewRequest = new AbortController();
     selection = {meeting, row};
+    meetingHeaderEdited = false;
     model = null;
     dialog.showModal();
     if (document.documentElement.hasAttribute("data-assembly-flow")) {
@@ -1253,6 +1293,7 @@
     const header = Object.fromEntries(["name", "address", "cep"].map(key => [key, review.elements["header_" + key].value]));
     const payload = {job_id: jobId, entries, signatures, header,
       remember_header: review.elements.remember_header.checked};
+    if (format === "pdf") payload.meeting_header = editedMeetingHeader();
     exporting = true;
     setControls();
     status.textContent = "Preparando arquivo…";
