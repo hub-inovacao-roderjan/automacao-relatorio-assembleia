@@ -585,6 +585,9 @@ html[data-theme="dark"] .assembly-reports input[type="date"] { color-scheme: dar
   border-radius: var(--radius-md);
 }
 .assembly-header-fields input:not([type="checkbox"]) { height: 34px; }
+.assembly-meeting-fields label { flex: 1 1 180px; min-width: 0; }
+.assembly-meeting-fields label:nth-of-type(2) { flex-basis: 244px; }
+.assembly-meeting-fields label:last-of-type { flex: 0 1 120px; }
 .assembly-field-feedback:not(label) { flex: 0 0 100%; }
 .assembly-company-search, .assembly-name-field { flex: 1 1 220px; min-width: 0; }
 .assembly-company-search { position: relative; }
