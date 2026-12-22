@@ -470,18 +470,85 @@
     return options;
   }
 
-  function totalSessionSeconds(sessions) {
-    const intervals = sessions.map(session => session.interval).filter(Boolean)
-      .sort((left, right) => left[0] - right[0]);
-    if (!intervals.length) return null;
-    let total = 0;
-    let end = -Infinity;
-    for (const [start, stop] of intervals) {
-      total += Math.max(0, stop - Math.max(start, end));
-      end = Math.max(end, stop);
-    }
-    return Math.floor(total / 1000);
+  const catalogDialog = find("catalog-dialog");
+  const catalogQuery = find("catalog-query");
+  const catalogStatus = find("catalog-status");
+  const catalogResults = find("catalog-results");
+  let catalogRequest;
+  let catalogTimer;
+  let applyCatalogResult;
+
+  function resetCatalogResults() {
+    clearTimeout(catalogTimer);
+    catalogRequest?.abort();
+    catalogResults.replaceChildren();
+    catalogResults.scrollTop = 0;
+    catalogStatus.textContent = "";
   }
+
+  find("close-catalog").addEventListener("click", () => catalogDialog.close());
+  catalogDialog.addEventListener("close", resetCatalogResults);
+  catalogQuery.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      catalogDialog.close();
+    } else if (event.key === "ArrowDown" && catalogResults.firstElementChild) {
+      event.preventDefault();
+      catalogResults.firstElementChild.focus();
+    }
+  });
+
+  function scheduleCatalogSearch(event) {
+    resetCatalogResults();
+    if (event.isComposing) return;
+    const query = catalogQuery.value.trim();
+    if (query.length < 2) {
+      catalogStatus.textContent = "Informe pelo menos dois caracteres.";
+      return;
+    }
+    catalogTimer = setTimeout(() => searchCatalog(query), 250);
+  }
+
+  async function searchCatalog(query) {
+    if (!catalogDialog.open) return;
+    catalogRequest = new AbortController();
+    const signal = AbortSignal.any([catalogRequest.signal, viewRequest.signal]);
+    const url = new URL(root.dataset.preview + "/" + jobId + "/suggestions", location.href);
+    url.search = new URLSearchParams({field: "catalog", q: query});
+    catalogStatus.textContent = "Buscando cadastros…";
+    try {
+      const {suggestions, unavailable = []} = await (await request(url, {signal})).json();
+      if (signal.aborted || !catalogDialog.open) return;
+      for (const candidate of suggestions) {
+        const option = button(candidate.name, () => {
+          applyCatalogResult(candidate);
+          catalogDialog.close();
+        });
+        const details = document.createElement("span");
+        details.textContent = [candidate.unit && "Unidade " + candidate.unit, candidate.condominium,
+          catalogNames[candidate.source]].filter(Boolean).join(" · ");
+        option.append(details);
+        catalogResults.append(option);
+      }
+      const notices = unavailable.map(source => catalogNames[source] + " indisponível.");
+      if (suggestions.length) notices.unshift(suggestions.length + (suggestions.length === 1 ? " cadastro encontrado." : " cadastros encontrados."));
+      else if (unavailable.length < 2) notices.unshift("Nenhum cadastro encontrado nas fontes disponíveis.");
+      catalogStatus.textContent = notices.join(" ");
+    } catch (error) {
+      if (!signal.aborted && catalogDialog.open) catalogStatus.textContent = error.message;
+    }
+  }
+  catalogQuery.addEventListener("input", scheduleCatalogSearch);
+  catalogQuery.addEventListener("compositionend", scheduleCatalogSearch);
+  catalogResults.addEventListener("keydown", event => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const nextOption = event.key === "ArrowDown"
+      ? event.target.nextElementSibling : event.target.previousElementSibling || catalogQuery;
+    if (nextOption) {
+      event.preventDefault();
+      nextOption.focus();
+    }
+  });
 
   const comparisonLabels = {
     empty: "Informe um nome", exact: "Correspondência exata", multiple: "Mais de um cadastro",
@@ -498,8 +565,10 @@
     control.className = "assembly-catalog-control";
     control.append(select, rowIcon("m6 9 6 6 6-6"));
     cell.append(control);
-    const optionLabel = candidate => candidate.unit ? candidate.name + " · Unidade " + candidate.unit : candidate.name;
+    const optionLabel = candidate => [candidate.name, candidate.unit && "Unidade " + candidate.unit,
+      candidate.condominium, catalogNames[candidate.source]].filter(Boolean).join(" · ");
     let comparison;
+    let candidates;
     let timer;
     let controller;
 
@@ -507,19 +576,16 @@
       comparison = result;
       const applied = group.appliedCatalog;
       const status = comparisonLabels[result.status];
+      candidates = applied ? [applied, ...result.candidates.filter(candidate => candidate !== applied)] : result.candidates;
       const placeholder = new Option(result.candidates.length ? "Selecionar cadastro" : status, "");
       placeholder.disabled = true;
-      select.replaceChildren(placeholder, ...result.candidates.map(
+      select.replaceChildren(placeholder, ...candidates.map(
         (candidate, index) => new Option(optionLabel(candidate), String(index)),
-      ));
-      const appliedIndex = applied ? result.candidates.findIndex(
-        candidate => candidate.name === applied.name && candidate.unit === applied.unit,
-      ) : -1;
-      select.value = appliedIndex < 0 ? "" : String(appliedIndex);
+      ), new Option("Buscar no Systemar e Almah…", "search"));
+      select.value = applied ? "0" : "";
       const description = applied ? "Cadastro aplicado ao PDF. " + optionLabel(applied) : status;
       select.title = description;
       select.setAttribute("aria-label", label + ". " + description);
-      select.disabled = !result.candidates.length;
     }
 
     function scheduleComparison() {
@@ -548,14 +614,28 @@
       }, 250);
     }
 
-    select.addEventListener("change", () => {
-      if (select.value === "") return;
-      const candidate = comparison.candidates[Number(select.value)];
+    function applyCandidate(candidate) {
+      clearTimeout(timer);
+      controller?.abort();
+      group.comparisonPending = false;
       group.name = name.value = candidate.name;
       group.unit = unit.value = candidate.unit;
       group.appliedCatalog = candidate;
       render(comparison);
       updateReviewControls();
+    }
+    select.addEventListener("change", () => {
+      if (select.value === "search") {
+        render(comparison);
+        resetCatalogResults();
+        catalogQuery.value = "";
+        catalogStatus.textContent = "Informe pelo menos dois caracteres.";
+        applyCatalogResult = applyCandidate;
+        select.focus();
+        catalogDialog.showModal();
+      } else if (select.value !== "") {
+        applyCandidate(candidates[Number(select.value)]);
+      }
     });
     name.addEventListener("input", scheduleComparison);
     unit.addEventListener("input", scheduleComparison);
@@ -763,9 +843,14 @@
         for (const [control, session] of sessionChecks) control.checked = session.included;
         const starts = selected.map(session => Date.parse(session.start)).filter(Number.isFinite);
         const ends = selected.map(session => Date.parse(session.end)).filter(Number.isFinite);
-        start.textContent = participantDate(starts.length ? Math.min(...starts) : null);
-        end.textContent = participantDate(ends.length ? Math.max(...ends) : null);
-        duration.textContent = durationText(totalSessionSeconds(selected));
+        const earliestStart = starts.length ? Math.min(...starts) : null;
+        const latestEnd = ends.length ? Math.max(...ends) : null;
+        const elapsedSeconds = earliestStart !== null && latestEnd !== null && latestEnd >= earliestStart
+          ? Math.floor((latestEnd - earliestStart) / 1000)
+          : selected.length === 1 ? selected[0].duration : null;
+        start.textContent = participantDate(earliestStart);
+        end.textContent = participantDate(latestEnd);
+        duration.textContent = durationText(elapsedSeconds);
         statusCell.textContent = group.manual ? "Inclusão manual" : originalSessions.some(session => session.status !== "in_meeting")
           ? "Revisar situação" : group.verified ? "Identificado" : "Na reunião";
       }
@@ -1156,6 +1241,7 @@
       group_id: group.id,
       reorganized: group.id < 0,
       name: group.name, unit: group.unit, manual: Boolean(group.manual),
+      catalog: group.appliedCatalog?.source ? group.appliedCatalog : undefined,
       session_ids: group.sessions.filter(session => session.included && !session.manual).map(session => session.id),
       manual_sessions: group.sessions.filter(session => session.included && session.manual)
         .map(session => ({join_time: session.start, leave_time: session.end, name: session.name})),
