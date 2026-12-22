@@ -17,8 +17,7 @@ WHERE EXISTS (SELECT 1 FROM SGC_EDF D WHERE D.EMP_CODIGO = E.EMP_CODIGO)
 ORDER BY E.EMP_RAZSOC, E.EMP_CODIGO
 """
 
-OWNERS_SQL = """
-SELECT TRIM(U.UNI_CODIGO), TRIM(P.PRP_NOMPRO), TRIM(P.PRP_E_MAIL)
+OWNERS_FROM = """
 FROM SGC_UNI U
 LEFT JOIN SGC_PRP P ON P.EMP_CODIGO = U.EMP_CODIGO AND P.UNI_CODIGO = U.UNI_CODIGO
     AND P.PRP_DDMMAA = (
@@ -27,8 +26,25 @@ LEFT JOIN SGC_PRP P ON P.EMP_CODIGO = U.EMP_CODIGO AND P.UNI_CODIGO = U.UNI_CODI
         WHERE H.EMP_CODIGO = U.EMP_CODIGO AND H.UNI_CODIGO = U.UNI_CODIGO
             AND H.PRP_DDMMAA <= CAST(? AS DATE)
     )
+"""
+
+OWNERS_SQL = """
+SELECT TRIM(U.UNI_CODIGO), TRIM(P.PRP_NOMPRO), TRIM(P.PRP_E_MAIL)
+""" + OWNERS_FROM + """
 WHERE U.EMP_CODIGO = ?
 ORDER BY U.UNI_CODIGO
+"""
+
+OWNER_SEARCH_SQL = """
+SELECT DISTINCT TRIM(U.EMP_CODIGO), TRIM(E.EMP_RAZSOC),
+    TRIM(U.UNI_CODIGO), TRIM(P.PRP_NOMPRO)
+""" + OWNERS_FROM + """
+JOIN MAR_EMP E ON E.EMP_CODIGO = U.EMP_CODIGO
+WHERE EXISTS (SELECT 1 FROM SGC_EDF D WHERE D.EMP_CODIGO = U.EMP_CODIGO)
+  AND TRIM(P.PRP_NOMPRO) NOT IN ('', 'ATUALIZANDO')
+  AND (P.PRP_NOMPRO CONTAINING ? OR U.UNI_CODIGO CONTAINING ?)
+ORDER BY 4, 2, 3, 1
+ROWS 10
 """
 
 
@@ -79,6 +95,13 @@ class FirebirdCatalogRepository:
 
     def list_condominiums(self) -> list[Company]:
         return [company_from_row(row) for row in self._query(COMPANIES_SQL) if row[0] and row[1]]
+
+    def search_owners(self, query: str, as_of: date) -> list[dict]:
+        return [
+            {"source": "systemar", "condominium_id": code, "condominium": condominium,
+             "unit": unit, "name": name.lstrip("*").strip()}
+            for code, condominium, unit, name in self._query(OWNER_SEARCH_SQL, as_of, query, query)
+        ]
 
     def load_owners(self, company_code: str, as_of: date) -> OwnerCatalog:
         rows = self._query(OWNERS_SQL, as_of, company_code)

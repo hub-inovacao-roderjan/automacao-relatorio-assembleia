@@ -361,6 +361,29 @@ html[data-theme="dark"] .assembly-reports input[type="date"] { color-scheme: dar
 .assembly-col-comparison { width: 240px; }
 .assembly-col-sessions { width: 100px; }
 .assembly-catalog-control { position: relative; }
+.assembly-catalog-dialog { text-align: start; }
+.assembly-catalog-dialog[open] { display: flex; flex-direction: column; gap: 8px; }
+.assembly-catalog-dialog > :not(.assembly-catalog-results) { flex-shrink: 0; }
+.assembly-catalog-dialog > .mini-button { align-self: flex-start; }
+.assembly-catalog-query { display: grid; gap: 4px; }
+.assembly-catalog-dialog [role="status"] { margin: 0; }
+.assembly-catalog-results {
+  display: grid;
+  gap: 8px;
+  min-block-size: 0;
+  max-block-size: min(15rem, 40dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 4px;
+}
+.assembly-catalog-results:not(:empty) { padding: 4px; }
+.assembly-catalog-results .mini-button {
+  display: block;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.assembly-catalog-results .mini-button span { display: block; }
 .assembly-reports .assembly-catalog-control select {
   display: block;
   appearance: none;

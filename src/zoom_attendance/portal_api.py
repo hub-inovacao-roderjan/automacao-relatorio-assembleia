@@ -774,8 +774,8 @@ def create_app(root: Path, internal_token: str, *, standalone: bool = False) -> 
     @app.get("/api/preview/<job_id>/suggestions")
     def entry_suggestions(job_id):
         field = request.args.get("field", "")
-        query = request.args.get("q", "").strip()
-        if field not in {"name", "unit"}:
+        query = " ".join(request.args.get("q", "").split())
+        if field not in {"name", "unit", "catalog"}:
             raise InvalidInput("Informe um campo válido para sugestões.")
         if len(query) > 150:
             raise InvalidInput("Informe até 150 caracteres na busca.")
@@ -784,7 +784,20 @@ def create_app(root: Path, internal_token: str, *, standalone: bool = False) -> 
         future = find_job(job_id)
         if not future or not future.done():
             return jsonify(message="A lista de presença expirou. Carregue a reunião novamente."), 409
-        catalog = future.result()[4]
+        report, _, _, _, catalog = future.result()
+        if field == "catalog":
+            settings = g.assembly_config[0]
+            meeting_date = parse_timestamp(report.meeting.start_time).astimezone(LOCAL_ZONE).date()
+            candidates, unavailable = [], []
+            for source, search_owners in (
+                ("systemar", lambda: FirebirdCatalogRepository(settings.owners_dsn).search_owners(query, meeting_date)),
+                ("almah", lambda: almah.search_owners(query)),
+            ):
+                try:
+                    candidates.extend(search_owners())
+                except CatalogUnavailable:
+                    unavailable.append(source)
+            return jsonify(suggestions=candidates, unavailable=unavailable)
         return jsonify(suggestions=catalog.suggestions(field, query))
 
     @app.post("/api/preview/<job_id>/condominium")
