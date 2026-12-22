@@ -73,7 +73,10 @@ class AlmahCatalogRepository:
         rows = self._query(COMPANY_SELECT + " WHERE c.id = ?", (condominium_id,))
         return to_company(rows[0]) if rows else None
 
-    def search_owners(self, query: str) -> list[dict]:
+    def list_condominiums(self) -> list[AlmahCompany]:
+        return [to_company(row) for row in self._query(COMPANY_SELECT, ())]
+
+    def search_owners(self, query: str, condominium_id: int) -> list[dict]:
         key = normalize_name(query)
         rows = self._query("""
             SELECT c.id, COALESCE(NULLIF(c.name, ''), NULLIF(c.header_name, ''), c.section_title),
@@ -82,10 +85,10 @@ class AlmahCatalogRepository:
             JOIN unit_owners o ON o.client_id = p.id
             JOIN units u ON u.id = o.unit_id
             JOIN condominiums c ON c.id = u.condominium_id
-            WHERE p.name <> '' AND (instr(p.search_key, ?) OR instr(u.search_key, ?))
+            WHERE u.condominium_id = ? AND p.name <> '' AND (instr(p.search_key, ?) OR instr(u.search_key, ?))
             ORDER BY p.search_key, c.search_key, u.search_key, p.id
             LIMIT 10
-        """, (key, key))
+        """, (condominium_id, key, key))
         return [
             {"source": "almah", "condominium_id": str(code), "condominium": condominium,
              "unit": f"{block} - {unit}" if block and unit else unit, "name": name,
