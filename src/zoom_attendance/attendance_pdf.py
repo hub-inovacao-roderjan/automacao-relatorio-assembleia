@@ -12,8 +12,8 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import BaseDocTemplate, Frame, Image, KeepTogether, LongTable, PageTemplate, Paragraph, Spacer, Table, TableStyle
 
-from .attendance import AttendanceReport, presence_entries
-from .meetings import LOCAL_ZONE, local_timestamp
+from .attendance import AttendanceReport, presence_entries, session_duration_seconds
+from .meetings import LOCAL_ZONE, parse_timestamp
 from .owner_catalog import normalize_name
 
 ASSETS = Path(__file__).with_name("assets")
@@ -70,13 +70,12 @@ def build_header(report: AttendanceReport):
         ("LINEBELOW", (0, 0), (-1, -1), 0.5, colors.black),
     ]))
     identification = Table([
-        [paragraph("Condomínio", bold=True, size=9.6, alignment=TA_RIGHT), paragraph(company_name, size=9.6)],
-        [paragraph("Assunto", bold=True, size=9.6, alignment=TA_RIGHT), paragraph(report.meeting.topic, size=9.6)],
-    ], colWidths=[154, TABLE_WIDTH - 154])
+        [paragraph(f"Condomínio: {company_name}", size=9.6, alignment=TA_CENTER)],
+        [paragraph(f"Assunto: {report.meeting.topic}", size=9.6, alignment=TA_CENTER)],
+    ], colWidths=[TABLE_WIDTH])
     identification.setStyle(TableStyle([
         ("BOX", (0, 0), (-1, -1), 0.5, colors.black),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LEFTPADDING", (1, 0), (1, -1), 3),
         ("TOPPADDING", (0, 0), (-1, 0), 8),
         ("BOTTOMPADDING", (0, 0), (-1, 0), 1),
         ("TOPPADDING", (0, 1), (-1, 1), 3),
@@ -142,28 +141,27 @@ def session_duration(value):
     return f"{hours:02}:{minutes:02}:{seconds:02}"
 
 
-def session_timestamp(value):
+def read_session_timestamp(value):
     try:
-        return local_timestamp(value)
+        return parse_timestamp(value).astimezone(LOCAL_ZONE)
     except (TypeError, ValueError, OverflowError):
-        return ""
+        return None
 
 
-class SessionTable(LongTable):
-    def split(self, availWidth, availHeight):
-        parts = super().split(availWidth, availHeight)
-        if len(parts) != 2:
-            return parts
-        previous, remainder = parts
-        first_session = remainder._cellvalues[1]
-        if not first_session[0]:
-            # Retoma a identificação quando o grupo continua na página seguinte.
-            for row in reversed(previous._cellvalues[1:]):
-                if row[0]:
-                    remainder._cellvalues[1] = [row[0], row[1], *first_session[2:]]
-                    remainder._argH[1] = None
-                    break
-        return parts
+def session_timestamp(value):
+    return value.strftime("%d/%m/%Y %H:%M:%S") if value is not None else ""
+
+
+def participant_time_span(sessions):
+    starts = (read_session_timestamp(session.get("join_time")) for session in sessions)
+    ends = (read_session_timestamp(session.get("leave_time")) for session in sessions)
+    first_entry = min((start for start in starts if start is not None), default=None)
+    last_exit = max((end for end in ends if end is not None), default=None)
+    if first_entry is not None and last_exit is not None and last_exit >= first_entry:
+        duration = int((last_exit - first_entry).total_seconds())
+    else:
+        duration = session_duration_seconds(sessions[0]) if len(sessions) == 1 else None
+    return first_entry, last_exit, duration
 
 
 def build_session_table(groups):
@@ -178,18 +176,14 @@ def build_session_table(groups):
         ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
     ]
     for name, unit, sessions in groups:
-        group_start = len(rows)
-        rows.append([paragraph(name, bold=True), paragraph(unit, bold=True), "", "", ""])
-        style.append(("LINEABOVE", (0, group_start), (-1, group_start), 0.4, colors.black))
-        if sessions:
-            style.append(("NOSPLIT", (0, group_start), (-1, group_start + 1)))
-        for session in sessions:
-            rows.append([
-                "", "", paragraph(session_timestamp(session.get("join_time"))),
-                paragraph(session_timestamp(session.get("leave_time"))),
-                paragraph(session_duration(session.get("duration"))),
-            ])
-    table = SessionTable(rows, colWidths=[166, 58, 111, 111, 64], repeatRows=1)
+        first_entry, last_exit, duration = participant_time_span(sessions)
+        rows.append([
+            paragraph(name, bold=True), paragraph(unit, bold=True),
+            paragraph(session_timestamp(first_entry)), paragraph(session_timestamp(last_exit)),
+            paragraph(session_duration(duration)),
+        ])
+    style.append(("LINEABOVE", (0, 1), (-1, -1), 0.4, colors.black))
+    table = LongTable(rows, colWidths=[166, 58, 111, 111, 64], repeatRows=1)
     table.setStyle(TableStyle(style))
     return table
 

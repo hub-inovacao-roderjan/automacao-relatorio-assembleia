@@ -128,10 +128,18 @@ def session_interval(raw):
     return (start, end) if end >= start else None
 
 
-def session_total_seconds(sessions):
-    intervals = [interval for raw in sessions
-                 if raw.get("status") != "in_waiting_room" and (interval := session_interval(raw))]
-    return union_seconds(intervals) if intervals else None
+def session_duration_seconds(raw):
+    interval = session_interval(raw)
+    if interval is not None:
+        start, end = interval
+        return int((end - start).total_seconds())
+
+    duration = raw.get("duration")
+    if isinstance(duration, str):
+        duration = duration.strip()
+        if duration.isascii() and duration.isdecimal() and len(duration) <= 12:
+            duration = int(duration)
+    return duration if type(duration) is int and duration >= 0 else None
 
 
 def build_attendance(meeting: MeetingOccurrence, participants: list[dict], catalog: OwnerCatalog, summary: dict | None = None, *, source="zoom_api"):
@@ -275,7 +283,7 @@ def review_groups(report: AttendanceReport, catalog: OwnerCatalog | None = None)
             interval = session_interval(row.raw)
             sessions.append({
                 "id": position, "name": row.name, "start": row.raw.get("join_time"),
-                "end": row.raw.get("leave_time"), "duration": row.raw.get("duration"),
+                "end": row.raw.get("leave_time"), "duration": session_duration_seconds(row.raw),
                 "status": row.raw.get("status"),
                 "interval": [int(value.timestamp() * 1000) for value in interval] if interval else None,
                 "label": ("Atual" if normalize_name(row.name) == normalize_name(latest.name) else "Antigo") if changed else "",
@@ -286,7 +294,7 @@ def review_groups(report: AttendanceReport, catalog: OwnerCatalog | None = None)
             "unit": unit,
             "verified": bool(owner or any(field != "name_unit" for field, _ in group["keys"])),
             "sessions": sessions, "suggestion": None,
-            "duration": session_total_seconds(row.raw for _, row in ordered),
+            "duration": sessions[0]["duration"] if len(sessions) == 1 else None,
         })
         if catalog is not None:
             result[-1]["comparison"] = catalog.compare_name(

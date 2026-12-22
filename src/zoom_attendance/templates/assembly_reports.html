@@ -119,7 +119,7 @@
             <thead><tr>
               <th scope="col">Incluir</th><th scope="col" class="assembly-align-start">Nome para o PDF</th>
               <th scope="col">Unidade</th><th scope="col" class="assembly-align-start">Nome no Zoom</th>
-              <th scope="col" class="assembly-align-start">Cadastro Systemar</th><th scope="col">Sessões</th>
+              <th scope="col" class="assembly-align-start">Cadastro</th><th scope="col">Sessões</th>
               <th scope="col">Entrada</th><th scope="col">Saída</th><th scope="col">Duração</th><th scope="col">Situação</th>
               <th scope="col" aria-label="Remover participante"></th>
             </tr></thead>
@@ -166,6 +166,16 @@
         <button type="submit" class="mini-button">Adicionar sessão</button>
       </div>
     </form>
+  </dialog>
+  <dialog class="assembly-dialog assembly-catalog-dialog" data-catalog-dialog aria-labelledby="assembly-catalog-title">
+    <h2 id="assembly-catalog-title">Buscar cadastro</h2>
+    <div class="assembly-catalog-query">
+      <label for="assembly-catalog-query">Nome ou unidade</label>
+      <input id="assembly-catalog-query" data-catalog-query type="search" maxlength="150" autofocus>
+    </div>
+    <p data-catalog-status role="status"></p>
+    <div class="assembly-catalog-results" data-catalog-results></div>
+    <button type="button" class="mini-button light" data-close-catalog>Fechar</button>
   </dialog>
   <dialog class="assembly-dialog" data-extraction aria-labelledby="assembly-dialog-title">
     <h2 id="assembly-dialog-title">Lista de presença</h2>
