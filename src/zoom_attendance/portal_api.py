@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from csv import Error as CsvError
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from functools import cache
 from hashlib import sha256
 from io import BytesIO
@@ -249,6 +249,49 @@ def parse_header(payload):
         cep = parse_cep(header["cep"])
         header["cep"] = f"{cep[:5]}-{cep[5:]}"
     return header
+
+
+def default_meeting_header(report):
+    start = parse_timestamp(report.meeting.start_time)
+    try:
+        end = parse_timestamp(report.summary.get("end_time"), default_timezone=timezone.utc)
+    except (TypeError, ValueError):
+        end = None
+    minutes = report.summary.get("duration")
+    if end is None and type(minutes) is int and minutes > 0:
+        try:
+            end = start + timedelta(minutes=minutes)
+        except OverflowError:
+            pass
+    valid_end = end is not None and end > start
+    return {
+        "meeting_id": report.meeting.meeting_id, "host_email": report.meeting.host,
+        "start_time": start.astimezone(LOCAL_ZONE).isoformat(timespec="seconds"),
+        "end_time": end.astimezone(LOCAL_ZONE).isoformat(timespec="seconds") if valid_end else "",
+        "duration_seconds": int((end - start).total_seconds()) if valid_end else None,
+    }
+
+
+def parse_meeting_header(payload: object) -> dict[str, str | int]:
+    if not isinstance(payload, dict):
+        raise InvalidInput("Confira os dados da reunião.")
+    meeting_id, email, start_value, end_value = (
+        payload.get(key) for key in ("meeting_id", "host_email", "start_time", "end_time")
+    )
+    if not isinstance(meeting_id, str) or not re.fullmatch(r"[0-9]{1,20}", meeting_id):
+        raise InvalidInput("Informe um ID de reunião válido.")
+    if not isinstance(email, str) or len(email) > 254 or not re.fullmatch(r"[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+", email):
+        raise InvalidInput("Informe um e-mail válido para o anfitrião.")
+    try:
+        start, end = (parse_timestamp(value).astimezone(timezone.utc) for value in (start_value, end_value))
+        if end <= start:
+            raise ValueError
+        return {"meeting_id": meeting_id, "host_email": email,
+                "start_time": start.astimezone(LOCAL_ZONE).isoformat(timespec="seconds"),
+                "end_time": end.astimezone(LOCAL_ZONE).isoformat(timespec="seconds"),
+                "duration_seconds": int((end - start).total_seconds())}
+    except (TypeError, ValueError, OverflowError):
+        raise InvalidInput("Informe o início e um fim posterior ao início da reunião.") from None
 
 
 def load_company_owners(settings, meeting, company):
@@ -716,6 +759,15 @@ def create_app(root: Path, internal_token: str, *, standalone: bool = False) -> 
         digits = re.sub(r"[. /-]", "", company.registration)
         return digits if re.fullmatch(r"[0-9]{14}", digits) else ""
 
+    def matching_company(company, candidates):
+        registration = registration_digits(company)
+        if registration:
+            matches = [candidate for candidate in candidates if registration_digits(candidate) == registration]
+        else:
+            name = company_key(company.name)
+            matches = [candidate for candidate in candidates if name and company_key(candidate.name) == name]
+        return matches[0] if len(matches) == 1 else None
+
     @app.post("/api/preview/<job_id>/participants-csv")
     def import_participants(job_id):
         future = find_job(job_id)
@@ -784,14 +836,37 @@ def create_app(root: Path, internal_token: str, *, standalone: bool = False) -> 
         future = find_job(job_id)
         if not future or not future.done():
             return jsonify(message="A lista de presença expirou. Carregue a reunião novamente."), 409
-        report, _, _, _, catalog = future.result()
+        report, _, company, _, catalog = future.result()
         if field == "catalog":
+            if not company:
+                return jsonify(suggestions=[], catalog_status="not_selected")
             settings = g.assembly_config[0]
             meeting_date = parse_timestamp(report.meeting.start_time).astimezone(LOCAL_ZONE).date()
             candidates, unavailable = [], []
+            selected_almah = isinstance(company, AlmahCompany)
+
+            def search_systemar():
+                if selected_almah:
+                    companies = load_companies(settings.owners_dsn)
+                    if companies is None:
+                        raise CatalogUnavailable("Cadastro Systemar indisponível.")
+                    match = matching_company(company, companies)
+                else:
+                    match = company
+                return FirebirdCatalogRepository(settings.owners_dsn).search_owners(query, match.code, meeting_date) if match else []
+
+            def search_almah():
+                if selected_almah:
+                    match = company
+                else:
+                    registration = registration_digits(company)
+                    companies = almah.by_registration(registration) if registration else almah.list_condominiums()
+                    match = matching_company(company, companies)
+                return almah.search_owners(query, int(match.catalog_id)) if match else []
+
             for source, search_owners in (
-                ("systemar", lambda: FirebirdCatalogRepository(settings.owners_dsn).search_owners(query, meeting_date)),
-                ("almah", lambda: almah.search_owners(query)),
+                ("systemar", search_systemar),
+                ("almah", search_almah),
             ):
                 try:
                     candidates.extend(search_owners())
@@ -855,7 +930,8 @@ def create_app(root: Path, internal_token: str, *, standalone: bool = False) -> 
         key, identity = occurrence_identity(report, company)
         signatures = index.signatures(key[0], *identity[:2])
         header, origin = resolve_report_header(report, company)
-        return jsonify(header=header, address_origin=origin, catalog_status=catalog_status,
+        return jsonify(header=header, meeting_header=default_meeting_header(report),
+                       address_origin=origin, catalog_status=catalog_status,
                        participant_source=report.source, participant_records=len(report.rows),
                        company_code="" if isinstance(company, AlmahCompany) else report.company_code,
                        company_ref=company_reference(company) if company else None,
@@ -942,8 +1018,10 @@ def create_app(root: Path, internal_token: str, *, standalone: bool = False) -> 
                 header["name"] = identity[2] if identity[3] == "original" else header["name"] or identity[2]
                 details = tuple(filter(None, (header["address"], f'CEP {header["cep"]}' if header["cep"] else "")))
                 document = BytesIO()
+                meeting_header = (parse_meeting_header(payload["meeting_header"]) if "meeting_header" in payload
+                                  else default_meeting_header(report))
                 write_pdf(replace(report, company_name=header["name"], company_details=details), document,
-                          reviewed_sessions=reviewed, signatures=signatures)
+                          reviewed_sessions=reviewed, signatures=signatures, meeting_header=meeting_header)
                 if file_format == "pdf" and payload.get("remember_header") is True and header["name"] and header["address"]:
                     settings = g.assembly_config[0]
                     header_key = (original_header_key(report) if identity[3] == "original" else
@@ -951,7 +1029,7 @@ def create_app(root: Path, internal_token: str, *, standalone: bool = False) -> 
                     index.save_report_header(header_key, header)
                 document.seek(0)
                 issued_review = {
-                    "header": header, "signatures": signatures,
+                    "header": header, "meeting_header": meeting_header, "signatures": signatures,
                     "entries": [{"name": name, "unit": unit, "sessions": [
                         {field: row.get(field) for field in ("join_time", "leave_time", "duration", "status")}
                         for row in sessions]} for name, unit, sessions in reviewed],

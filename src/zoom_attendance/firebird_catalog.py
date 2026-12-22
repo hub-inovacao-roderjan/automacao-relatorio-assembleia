@@ -41,6 +41,7 @@ SELECT DISTINCT TRIM(U.EMP_CODIGO), TRIM(E.EMP_RAZSOC),
 """ + OWNERS_FROM + """
 JOIN MAR_EMP E ON E.EMP_CODIGO = U.EMP_CODIGO
 WHERE EXISTS (SELECT 1 FROM SGC_EDF D WHERE D.EMP_CODIGO = U.EMP_CODIGO)
+  AND U.EMP_CODIGO = ?
   AND TRIM(P.PRP_NOMPRO) NOT IN ('', 'ATUALIZANDO')
   AND (P.PRP_NOMPRO CONTAINING ? OR U.UNI_CODIGO CONTAINING ?)
 ORDER BY 4, 2, 3, 1
@@ -96,11 +97,11 @@ class FirebirdCatalogRepository:
     def list_condominiums(self) -> list[Company]:
         return [company_from_row(row) for row in self._query(COMPANIES_SQL) if row[0] and row[1]]
 
-    def search_owners(self, query: str, as_of: date) -> list[dict]:
+    def search_owners(self, query: str, company_code: str, as_of: date) -> list[dict]:
         return [
             {"source": "systemar", "condominium_id": code, "condominium": condominium,
              "unit": unit, "name": name.lstrip("*").strip()}
-            for code, condominium, unit, name in self._query(OWNER_SEARCH_SQL, as_of, query, query)
+            for code, condominium, unit, name in self._query(OWNER_SEARCH_SQL, as_of, company_code, query, query)
         ]
 
     def load_owners(self, company_code: str, as_of: date) -> OwnerCatalog:

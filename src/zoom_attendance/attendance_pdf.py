@@ -55,10 +55,22 @@ def paragraph(value: str, *, bold=False, size=9, alignment=0):
     return Paragraph(escape(clean_text), style)
 
 
-def build_header(report: AttendanceReport):
+def build_header(report: AttendanceReport, meeting_header=None):
     company_name = report.company_name or "Não informado"
     company_block = [paragraph(company_name, bold=True, size=10.8, alignment=TA_RIGHT)]
     company_block.extend(paragraph(detail, alignment=TA_RIGHT) for detail in report.company_details)
+    if meeting_header is not None:
+        start = session_timestamp(read_session_timestamp(meeting_header["start_time"]))
+        end = session_timestamp(read_session_timestamp(meeting_header["end_time"]))
+        duration = session_duration(meeting_header["duration_seconds"])
+        meeting_lines = [
+            meeting_header["host_email"],
+            f"ID da reunião: {meeting_header['meeting_id']}",
+            f"Início: {start or 'Não informado'} · Fim: {end or 'Não informado'}",
+            f"Duração da reunião: {duration or 'Não informada'}",
+        ]
+        company_block.append(Spacer(1, 4))
+        company_block.extend(paragraph(line, alignment=TA_RIGHT) for line in meeting_lines if line)
     logo = Image(str(ASSETS / "roderjan-condominios.png"), width=97, height=97 * 299 / 800)
     branding = Table([[logo, company_block]], colWidths=[110, TABLE_WIDTH - 110], minRowHeights=[44])
     branding.setStyle(TableStyle([
@@ -203,6 +215,7 @@ def write_pdf(
     reviewed_entries: list[tuple[str, str]] | None = None,
     reviewed_sessions: list | None = None,
     signatures: list | None = None,
+    meeting_header: dict | None = None,
 ):
     for font_name, filename in ((REGULAR, "RobotoMono-Regular.ttf"), (BOLD, "RobotoMono-Bold.ttf")):
         if font_name not in pdfmetrics.getRegisteredFontNames():
@@ -215,7 +228,7 @@ def write_pdf(
                   leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
     document.addPageTemplates(PageTemplate(id="attendance", frames=[frame]))
     table = build_presence_table(entries) if reviewed_sessions is None else build_session_table(reviewed_sessions)
-    blocks = [*build_header(report), table]
+    blocks = [*build_header(report, meeting_header), table]
     if signatures:
         blocks.append(build_signatures(signatures))
     document.build(
